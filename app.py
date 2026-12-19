@@ -1,0 +1,77 @@
+"""Vercel entrypoint: a plain WSGI app named `app` (no framework, no dependencies).
+
+POST (any path)  -> Telegram webhook, protected by the secret header.
+GET  (any path)  -> config health check: names of missing settings only, never values.
+"""
+import json
+import logging
+import os
+import sys
+
+# Make the project root importable no matter where Vercel runs this file from.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from config import Settings  # noqa: E402
+from core import webhook  # noqa: E402
+from services import telegram_api  # noqa: E402
+from services.store import SupabaseStore  # noqa: E402
+from utils.log import setup_logging  # noqa: E402
+
+setup_logging()
+log = logging.getLogger("agent.app")
+
+
+def _build_deps():
+    """Returns (deps, problems). deps is None when the configuration is incomplete."""
+    settings = Settings.from_env(os.environ)
+    problems = settings.problems()
+    if problems:
+        return None, problems
+    deps = webhook.Deps(
+        owner_id=settings.owner_id,
+        webhook_secret=settings.webhook_secret,
+        store=SupabaseStore(settings.supabase_url, settings.supabase_key),
+        send=lambda chat_id, text: telegram_api.send_message(settings.telegram_token, chat_id, text),
+    )
+    return deps, []
+
+
+_deps_factory = _build_deps  # tests replace this
+
+_STATUS = {200: "200 OK", 400: "400 Bad Request", 403: "403 Forbidden", 405: "405 Method Not Allowed",
+           413: "413 Payload Too Large", 500: "500 Internal Server Error"}
+
+
+def _respond(start_response, status: int, body: bytes = b"", content_type: str = "text/plain"):
+    start_response(_STATUS.get(status, f"{status} Error"),
+                   [("Content-Type", content_type), ("Content-Length", str(len(body)))])
+    return [body]
+
+
+def app(environ, start_response):
+    method = environ.get("REQUEST_METHOD", "GET")
+
+    if method == "GET":
+        _, problems = _deps_factory()
+        report = {"ok": not problems, "problems": problems}
+        return _respond(start_response, 200, json.dumps(report).encode(), "application/json")
+
+    if method != "POST":
+        return _respond(start_response, 405)
+
+    try:
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        return _respond(start_response, 400)
+    if length < 0:
+        return _respond(start_response, 400)
+    if length > webhook.MAX_BODY_BYTES:
+        return _respond(start_response, 413)
+    body = environ["wsgi.input"].read(length) if length else b""
+
+    deps, problems = _deps_factory()
+    if deps is None:
+        log.error("Configuration incomplete: %s", "; ".join(problems))
+        return _respond(start_response, 500)
+    status = webhook.handle(deps, body, environ.get("HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN"))
+    return _respond(start_response, status)
