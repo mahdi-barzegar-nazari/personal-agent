@@ -53,10 +53,17 @@ def test_missing_groq_key_is_a_problem():
 
 def test_numeric_options_have_safe_defaults():
     s = Settings.from_env({**GOOD, "DAILY_LIMIT": "abc", "MAX_OUTPUT_TOKENS": "99999", "HISTORY_MESSAGES": "-3"})
-    assert (s.daily_limit, s.max_output_tokens, s.history_messages) == (2000, 600, 10) and s.daily_warn == 400
+    assert (s.daily_limit, s.max_output_tokens, s.history_messages) == (2000, 1000, 10) and s.daily_warn == 400
     s = Settings.from_env({**GOOD, "DAILY_LIMIT": "20", "DAILY_WARN": "0", "GROQ_MODEL": " custom-model "})
-    assert s.daily_limit == 20 and s.daily_warn == 0 and s.groq_model == "custom-model"
+    assert s.daily_limit == 20 and s.daily_warn == 0 and s.groq_models == ("custom-model",)
 
 
 def test_groq_keys_do_not_leak_in_repr():
     assert "gsk_one" not in repr(Settings.from_env(GOOD))
+
+
+def test_models_default_and_comma_separated_fallbacks():
+    from config import DEFAULT_MODELS
+    assert Settings.from_env(GOOD).groq_models == DEFAULT_MODELS
+    assert "llama-3.3-70b-versatile" not in DEFAULT_MODELS  # retired by Groq on 2026-08-16
+    assert Settings.from_env({**GOOD, "GROQ_MODEL": "a/one, b/two"}).groq_models == ("a/one", "b/two")

@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")  # Telegram's secret_token alphabet and length limits
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+# llama-3.3-70b-versatile was retired by Groq on 2026-08-16. Models are tried in this order.
+DEFAULT_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
 
 
 def _parse_int(raw: str) -> Optional[int]:
@@ -41,8 +42,8 @@ class Settings:
     supabase_url: str = ""
     supabase_key: str = field(default="", repr=False)
     groq_keys: tuple = field(default=(), repr=False)
-    groq_model: str = DEFAULT_MODEL
-    max_output_tokens: int = 600
+    groq_models: tuple = DEFAULT_MODELS
+    max_output_tokens: int = 1000
     history_messages: int = 10
     daily_limit: int = 2000  # hard safety net, far above normal personal use
     daily_warn: int = 400    # soft threshold: only adds a warning line, never blocks
@@ -56,8 +57,8 @@ class Settings:
             supabase_url=env.get("SUPABASE_URL", "").strip().rstrip("/"),
             supabase_key=env.get("SUPABASE_SECRET_KEY", "").strip(),
             groq_keys=parse_keys(env.get("GROQ_API_KEYS"), env.get("GROQ_API_KEY")),
-            groq_model=env.get("GROQ_MODEL", "").strip() or DEFAULT_MODEL,
-            max_output_tokens=_env_int(env, "MAX_OUTPUT_TOKENS", 600, 50, 4000),
+            groq_models=parse_keys(env.get("GROQ_MODEL")) or DEFAULT_MODELS,
+            max_output_tokens=_env_int(env, "MAX_OUTPUT_TOKENS", 1000, 50, 4000),
             history_messages=_env_int(env, "HISTORY_MESSAGES", 10, 0, 40),
             daily_limit=_env_int(env, "DAILY_LIMIT", 2000, 1, 100000),
             daily_warn=_env_int(env, "DAILY_WARN", 400, 0, 100000),

@@ -9,7 +9,10 @@ memory in Supabase, no tools yet (the model cannot run or read anything; its sys
   429/401/5xx/timeout) -> save the exchange -> reply.
 - Limits are soft for the owner: `DAILY_WARN` (default 400) only appends a warning line; `DAILY_LIMIT` (default 2000) is a
   runaway safety net. If the counter is unavailable the chat keeps working.
-- Commands: `/ping`, `/status` (model, keys, today's usage), `/reset` (clear memory), `/help`.
+- Commands: `/ping`, `/status` (models, keys, today's usage), `/models` (what Groq offers your keys right now),
+  `/reset` (clear memory), `/help`.
+- Models are tried in order (`GROQ_MODEL`, comma-separated). Groq retires models regularly (llama-3.3-70b-versatile went on
+  2026-08-16), so use `/models` when the bot reports a model problem.
 - Secrets live in Vercel environment variables only. See `.env.example` for the names.
 - `GET /api/webhook` returns which settings are missing (names only, never values).
 - SQL to run once in Supabase, in order: `sql/001_agent_processed_updates.sql`, `sql/002_agent_memory_and_usage.sql`.

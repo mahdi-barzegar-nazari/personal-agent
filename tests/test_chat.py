@@ -61,9 +61,20 @@ def test_no_warning_when_disabled_or_below_threshold():
     assert "⚠️" not in r2.respond(1, "a")
 
 
-def test_model_failure_gives_honest_message_and_saves_nothing():
+def test_model_failure_gives_honest_message_with_reason_and_saves_nothing():
     r, _, memory, _ = make(llm=FakeLLM(fail=True))
-    assert r.respond(1, "سلام") == chat.MODEL_DOWN and memory.saved == []
+    out = r.respond(1, "سلام")
+    assert "HTTP 429" in out and "/models" in out and memory.saved == []
+
+
+def test_models_command_lists_ids_and_reports_failures():
+    r, *_ = make(llm=FakeLLM(models=["openai/gpt-oss-120b", "qwen/qwen3.6-27b"]))
+    out = r.respond(1, "/models")
+    assert "openai/gpt-oss-120b" in out and "qwen/qwen3.6-27b" in out and "GROQ_MODEL" in out
+    r2, *_ = make(llm=FakeLLM(fail_models=True))
+    assert "HTTP 401" in r2.respond(1, "/models")
+    r3, *_ = make(llm=FakeLLM(models=[]))
+    assert chat.MODELS_FAILED.format(reason="لیست خالی بود") == r3.respond(1, "/models")
 
 
 def test_memory_read_failure_still_answers_without_saving():

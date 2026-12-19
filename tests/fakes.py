@@ -89,13 +89,19 @@ class StubServer:
 
 
 class FakeLLM:
-    def __init__(self, reply="جواب مدل", fail=False):
+    def __init__(self, reply="جواب مدل", fail=False, models=None, fail_models=False):
         self.reply, self.fail, self.calls = reply, fail, []
+        self.models, self.fail_models = (["m-one", "m-two"] if models is None else models), fail_models
+
+    def list_models(self):
+        if self.fail_models:
+            raise RuntimeError("could not list models (HTTP 401)")
+        return self.models
 
     def chat(self, messages, max_tokens, start=None):
         self.calls.append((messages, max_tokens))
         if self.fail:
-            raise RuntimeError("all keys failed")
+            raise RuntimeError("openai/gpt-oss-120b: all 2 key(s) failed: HTTP 429")
         return self.reply
 
 

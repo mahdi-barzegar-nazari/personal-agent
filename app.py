@@ -33,8 +33,8 @@ def _build_deps():
         return None, problems
     rest = RestClient(settings.supabase_url, settings.supabase_key)
     responder = Responder(
-        GroqClient(settings.groq_keys, settings.groq_model), Memory(rest), Usage(rest),
-        model_name=settings.groq_model, key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
+        GroqClient(settings.groq_keys, settings.groq_models), Memory(rest), Usage(rest),
+        model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
     )

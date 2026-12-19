@@ -23,7 +23,11 @@ LIMIT_REACHED = ("سقف ایمنی امروز ({n} پیام به مدل) پر �
                  "برای بالا بردنش مقدار DAILY_LIMIT رو توی ورسل عوض کن.")
 WARNING = "\n\n⚠️ امروز {n} پیام به مدل فرستادی (آستانه‌ی هشدار: {warn}). این فقط هشداره و چیزی قطع نشده."
 WARN_EVERY = 25  # after the first warning, repeat it every N messages instead of on every reply
-MODEL_DOWN = "الان مدل جواب نمی‌ده (کلیدها خطا دادن یا سقف رایگان پر شده). چیزی ذخیره نشد؛ چند دقیقه بعد دوباره بفرست."
+MODEL_DOWN = ("الان مدل جواب نمی‌ده. چیزی ذخیره نشد.\nعلت: {reason}\n"
+              "اگه اسم مدل مشکل داره، /models رو بزن تا مدل‌های فعلی رو ببینی.")
+MODELS_HEADER = "مدل‌های چت که الان در دسترسن (برای عوض کردن، GROQ_MODEL رو توی ورسل بذار؛ چند مدل با ویرگول = به ترتیب):"
+MODELS_FAILED = "نتونستم لیست مدل‌ها رو بگیرم: {reason}"
+MAX_REASON_CHARS = 300
 RESET_DONE = "حافظه‌ی گفتگو پاک شد."
 RESET_FAILED = "نتونستم حافظه رو پاک کنم (دیتابیس در دسترس نیست)."
 MAX_REPLY_CHARS = 3900  # Telegram's limit is 4096
@@ -45,6 +49,8 @@ class Responder:
             return simple
         if cmd == "/status":
             return self._status(chat_id)
+        if cmd == "/models":
+            return self._models()
         if cmd == "/reset":
             return self._reset(chat_id)
         if cmd:
@@ -59,6 +65,14 @@ class Responder:
             used = "نامشخص"
         return (f"روشنه. حالت: webhook روی ورسل. مدل: {self.model_name} (Groq، {self.key_count} کلید). "
                 f"مصرف امروز: {used}. حافظه: آخرین {self.history_messages} پیام.")
+
+    def _models(self) -> str:
+        try:
+            ids = self.llm.list_models()
+        except Exception as exc:
+            log.error("Listing models failed (%s: %s)", type(exc).__name__, exc)
+            return MODELS_FAILED.format(reason=str(exc)[:MAX_REASON_CHARS])
+        return MODELS_HEADER + "\n" + "\n".join(ids[:40]) if ids else MODELS_FAILED.format(reason="لیست خالی بود")
 
     def _reset(self, chat_id: int) -> str:
         try:
@@ -91,7 +105,7 @@ class Responder:
             reply = self.llm.chat(messages, self.max_output_tokens)
         except Exception as exc:
             log.error("Model call failed (%s: %s)", type(exc).__name__, exc)
-            return MODEL_DOWN
+            return MODEL_DOWN.format(reason=str(exc)[:MAX_REASON_CHARS])  # owner-only bot: showing the cause is useful
         reply = reply[:MAX_REPLY_CHARS]
 
         if memory_ok:

@@ -90,3 +90,75 @@ def test_unreachable_server_is_an_llmerror():
 def test_no_keys_is_an_error():
     with pytest.raises(LLMError):
         GroqClient((), "m").chat(MSGS, 50)
+
+
+def _model_of(body):
+    return json.loads(body)["model"]
+
+
+def test_retired_model_falls_back_to_the_next_model():
+    def responder(m, p, h, b):
+        if _model_of(b) == "old-model":
+            return 404, b'{"error":{"message":"The model `old-model` does not exist","code":"model_not_found"}}'
+        return 200, OK
+    stub = StubServer(responder)
+    try:
+        client = GroqClient(("k",), ["old-model", "new-model"], base_url=stub.url + "/openai/v1")
+        assert client.chat(MSGS, 50, start=0) == "سلام"
+        assert [_model_of(r[3]) for r in stub.requests] == ["old-model", "new-model"]
+    finally:
+        stub.close()
+
+
+def test_rate_limited_model_falls_back_to_the_next_model():
+    stub = StubServer(lambda m, p, h, b: (429, b"{}") if _model_of(b) == "big" else (200, OK))
+    try:
+        client = GroqClient(("k1", "k2"), ["big", "small"], base_url=stub.url + "/openai/v1")
+        assert client.chat(MSGS, 50, start=0) == "سلام"
+        assert [_model_of(r[3]) for r in stub.requests] == ["big", "big", "small"]
+    finally:
+        stub.close()
+
+
+def test_every_model_failing_reports_each_model_without_keys():
+    stub = StubServer(lambda m, p, h, b: (404, b'{"error":{"message":"model_not_found"}}'))
+    try:
+        client = GroqClient(("gsk_SECRETSECRETSECRET1",), ["m1", "m2"], base_url=stub.url + "/openai/v1")
+        with pytest.raises(LLMError) as exc:
+            client.chat(MSGS, 50, start=0)
+        text = str(exc.value)
+        assert "m1" in text and "m2" in text and "model_not_found" in text and "SECRETSECRET" not in text
+    finally:
+        stub.close()
+
+
+def test_empty_answer_because_of_token_budget_is_labelled():
+    stub = StubServer(lambda m, p, h, b: (200, b'{"choices":[{"message":{"content":""},"finish_reason":"length"}]}'))
+    try:
+        with pytest.raises(LLMError) as exc:
+            _client(stub).chat(MSGS, 50, start=0)
+        assert "ran out of tokens" in str(exc.value)
+    finally:
+        stub.close()
+
+
+def test_list_models_filters_non_chat_models_and_rotates_keys():
+    body = json.dumps({"data": [{"id": "whisper-large-v3"}, {"id": "openai/gpt-oss-120b"},
+                                {"id": "playai-tts"}, {"id": "openai/gpt-oss-safeguard-20b"},
+                                {"id": "qwen/qwen3.6-27b"}]}).encode()
+
+    def responder(m, p, h, b):
+        key = {k.lower(): v for k, v in h.items()}["authorization"]
+        return (401, b"{}") if key.endswith("key-a") else (200, body)
+    stub = StubServer(responder)
+    try:
+        assert _client(stub).list_models() == ["openai/gpt-oss-120b", "qwen/qwen3.6-27b"]
+        assert all(r[1] == "/openai/v1/models" and r[0] == "GET" for r in stub.requests)
+    finally:
+        stub.close()
+    bad = StubServer(lambda m, p, h, b: (401, b"{}"))
+    try:
+        with pytest.raises(LLMError):
+            _client(bad).list_models()
+    finally:
+        bad.close()
