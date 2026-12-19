@@ -91,3 +91,11 @@ def test_store_failure_reason_is_logged_and_redacted():
     finally:
         logger.removeHandler(handler)
     assert any("HTTP 404" in l for l in lines) and not any("ABCDEFGHIJKL" in l for l in lines)
+
+
+def test_respond_failure_sends_a_generic_error_and_does_not_retry():
+    def boom(chat_id, text):
+        raise RuntimeError("bug")
+    sender, store = Sender(), FakeStore()
+    assert webhook.handle(make_deps(store, sender, respond=boom), update(update_id=3), SECRET) == 200
+    assert sender.sent == [(999, webhook.INTERNAL_ERROR)] and store.released == []

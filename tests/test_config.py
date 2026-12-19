@@ -6,6 +6,7 @@ GOOD = {
     "WEBHOOK_SECRET": "a" * 32,
     "SUPABASE_URL": "https://abc.supabase.co/",
     "SUPABASE_SECRET_KEY": "sb_secret_xxx",
+    "GROQ_API_KEYS": "gsk_one, gsk_two",
 }
 
 
@@ -16,7 +17,7 @@ def test_valid_env_has_no_problems():
 
 
 def test_missing_values_are_reported():
-    assert len(Settings.from_env({}).problems()) == 5
+    assert len(Settings.from_env({}).problems()) == 6
 
 
 def test_non_numeric_owner_is_rejected():
@@ -38,3 +39,24 @@ def test_repr_and_problems_do_not_leak_secrets():
     assert "SECRET-TOKEN-VALUE" not in repr(s) and "SECRET-WEBHOOK-VALUE" not in repr(s)
     assert "sb_secret_xxx" not in repr(s)
     assert all("SECRET" not in p for p in s.problems())
+
+
+def test_groq_keys_are_merged_deduplicated_and_ordered():
+    s = Settings.from_env({**GOOD, "GROQ_API_KEYS": " a , b,,a", "GROQ_API_KEY": "c"})
+    assert s.groq_keys == ("a", "b", "c")
+    assert Settings.from_env({**GOOD, "GROQ_API_KEYS": "", "GROQ_API_KEY": "solo"}).groq_keys == ("solo",)
+
+
+def test_missing_groq_key_is_a_problem():
+    assert any("GROQ" in p for p in Settings.from_env({**GOOD, "GROQ_API_KEYS": ""}).problems())
+
+
+def test_numeric_options_have_safe_defaults():
+    s = Settings.from_env({**GOOD, "DAILY_LIMIT": "abc", "MAX_OUTPUT_TOKENS": "99999", "HISTORY_MESSAGES": "-3"})
+    assert (s.daily_limit, s.max_output_tokens, s.history_messages) == (2000, 600, 10) and s.daily_warn == 400
+    s = Settings.from_env({**GOOD, "DAILY_LIMIT": "20", "DAILY_WARN": "0", "GROQ_MODEL": " custom-model "})
+    assert s.daily_limit == 20 and s.daily_warn == 0 and s.groq_model == "custom-model"
+
+
+def test_groq_keys_do_not_leak_in_repr():
+    assert "gsk_one" not in repr(Settings.from_env(GOOD))

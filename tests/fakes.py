@@ -2,6 +2,7 @@
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from core import commands
 from core.webhook import Deps
 
 SECRET = "s" * 32
@@ -39,8 +40,13 @@ class Sender:
         self.sent.append((chat_id, text))
 
 
-def make_deps(store=None, sender=None):
-    return Deps(owner_id=OWNER, webhook_secret=SECRET, store=store or FakeStore(), send=sender or Sender())
+def simple_respond(chat_id, text):
+    return commands.reply_for(text) or "model-answer"
+
+
+def make_deps(store=None, sender=None, respond=simple_respond):
+    return Deps(owner_id=OWNER, webhook_secret=SECRET, store=store or FakeStore(),
+                send=sender or Sender(), respond=respond)
 
 
 def update(text="/ping", update_id=1, user=OWNER, chat_type="private", chat_id=999):
@@ -80,3 +86,51 @@ class StubServer:
 
     def close(self):
         self.server.shutdown()
+
+
+class FakeLLM:
+    def __init__(self, reply="جواب مدل", fail=False):
+        self.reply, self.fail, self.calls = reply, fail, []
+
+    def chat(self, messages, max_tokens, start=None):
+        self.calls.append((messages, max_tokens))
+        if self.fail:
+            raise RuntimeError("all keys failed")
+        return self.reply
+
+
+class FakeMemory:
+    def __init__(self, history=None, fail_read=False, fail_write=False, fail_clear=False):
+        self.history, self.fail_read, self.fail_write, self.fail_clear = history or [], fail_read, fail_write, fail_clear
+        self.saved, self.cleared = [], []
+
+    def recent(self, chat_id, limit):
+        if self.fail_read:
+            raise RuntimeError("db down")
+        return self.history[-limit:] if limit else []
+
+    def append_pair(self, chat_id, user_text, assistant_text):
+        if self.fail_write:
+            raise RuntimeError("db down")
+        self.saved.append((chat_id, user_text, assistant_text))
+
+    def clear(self, chat_id):
+        if self.fail_clear:
+            raise RuntimeError("db down")
+        self.cleared.append(chat_id)
+
+
+class FakeUsage:
+    def __init__(self, start=0, fail=False):
+        self.n, self.fail = start, fail
+
+    def bump(self, chat_id):
+        if self.fail:
+            raise RuntimeError("db down")
+        self.n += 1
+        return self.n
+
+    def today(self, chat_id):
+        if self.fail:
+            raise RuntimeError("db down")
+        return self.n

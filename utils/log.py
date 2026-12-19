@@ -6,6 +6,7 @@ import re
 _PATTERNS = (
     re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}"),                              # Telegram bot token
     re.compile(r"sb_secret_[A-Za-z0-9_-]{10,}"),                              # Supabase secret key
+    re.compile(r"gsk_[A-Za-z0-9]{16,}"),                                      # Groq API key
     re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),  # JWT (legacy Supabase keys)
 )
 

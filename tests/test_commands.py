@@ -1,18 +1,18 @@
-from core.commands import HELP, NO_MODEL, reply_for
+from core.commands import HELP, command_name, reply_for
 
 
-def test_ping():
+def test_ping_and_help():
     assert reply_for("/ping") == "pong"
     assert reply_for("/PING@my_bot") == "pong"
+    assert reply_for("/help") == HELP and reply_for("/start") == HELP
 
 
-def test_status_mentions_webhook_and_no_model():
-    out = reply_for("/status")
-    assert "webhook" in out and "وصل نیست" in out
+def test_everything_else_is_not_a_simple_command():
+    for text in ("سلام", "", "/status", "/reset", "/nope"):
+        assert reply_for(text) is None
 
 
-def test_help_and_fallback():
-    assert reply_for("/help") == HELP
-    assert reply_for("/start") == HELP
-    assert reply_for("سلام") == NO_MODEL
-    assert reply_for("") == NO_MODEL
+def test_command_name():
+    assert command_name("/Reset@bot now") == "/reset"
+    assert command_name("hello /ping") == ""
+    assert command_name("   ") == ""

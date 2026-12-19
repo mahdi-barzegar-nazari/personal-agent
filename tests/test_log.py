@@ -23,3 +23,8 @@ def test_traceback_is_redacted():
     except RuntimeError:
         record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", None, sys.exc_info())
     assert TOKEN not in RedactingFormatter("%(message)s").format(record)
+
+
+def test_redact_groq_key():
+    key = "gsk_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    assert key not in redact(f"Authorization: Bearer {key}")

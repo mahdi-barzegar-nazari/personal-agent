@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")  # Telegram's secret_token alphabet and length limits
+DEFAULT_MODEL = "llama-3.3-70b-versatile"
 
 
 def _parse_int(raw: str) -> Optional[int]:
@@ -11,6 +12,24 @@ def _parse_int(raw: str) -> Optional[int]:
         return int(raw.strip())
     except (ValueError, AttributeError):
         return None
+
+
+def _env_int(env: Mapping[str, str], name: str, default: int, low: int, high: int) -> int:
+    value = _parse_int(env.get(name, ""))
+    if value is None or not (low <= value <= high):
+        return default
+    return value
+
+
+def parse_keys(*values) -> tuple:
+    """Comma-separated key lists -> de-duplicated tuple; the order written is the rotation order."""
+    keys = []
+    for value in values:
+        for item in (value or "").split(","):
+            key = item.strip()
+            if key and key not in keys:
+                keys.append(key)
+    return tuple(keys)
 
 
 @dataclass(frozen=True)
@@ -21,6 +40,12 @@ class Settings:
     webhook_secret: str = field(default="", repr=False)
     supabase_url: str = ""
     supabase_key: str = field(default="", repr=False)
+    groq_keys: tuple = field(default=(), repr=False)
+    groq_model: str = DEFAULT_MODEL
+    max_output_tokens: int = 600
+    history_messages: int = 10
+    daily_limit: int = 2000  # hard safety net, far above normal personal use
+    daily_warn: int = 400    # soft threshold: only adds a warning line, never blocks
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -30,6 +55,12 @@ class Settings:
             webhook_secret=env.get("WEBHOOK_SECRET", "").strip(),
             supabase_url=env.get("SUPABASE_URL", "").strip().rstrip("/"),
             supabase_key=env.get("SUPABASE_SECRET_KEY", "").strip(),
+            groq_keys=parse_keys(env.get("GROQ_API_KEYS"), env.get("GROQ_API_KEY")),
+            groq_model=env.get("GROQ_MODEL", "").strip() or DEFAULT_MODEL,
+            max_output_tokens=_env_int(env, "MAX_OUTPUT_TOKENS", 600, 50, 4000),
+            history_messages=_env_int(env, "HISTORY_MESSAGES", 10, 0, 40),
+            daily_limit=_env_int(env, "DAILY_LIMIT", 2000, 1, 100000),
+            daily_warn=_env_int(env, "DAILY_WARN", 400, 0, 100000),
         )
 
     def problems(self) -> list:
@@ -45,4 +76,6 @@ class Settings:
             found.append("SUPABASE_URL must start with https://.")
         if not self.supabase_key:
             found.append("SUPABASE_SECRET_KEY is not set.")
+        if not self.groq_keys:
+            found.append("GROQ_API_KEYS (or GROQ_API_KEY) is not set.")
         return found

@@ -1,30 +1,31 @@
-"""Plain command handling, kept free of any I/O so it is easy to test."""
-import platform
+"""Plain commands that need no I/O, kept free of any dependency so they are easy to test."""
+from typing import Optional
 
 HELP = (
     "فعلاً این دستورها کار می‌کنن:\n"
     "/ping - تست زنده بودن\n"
-    "/status - وضعیت\n"
-    "/help - همین پیام"
+    "/status - وضعیت و مصرف امروز\n"
+    "/reset - پاک کردن حافظه‌ی گفتگو\n"
+    "/help - همین پیام\n"
+    "هر پیام دیگه‌ای رو به مدل می‌فرستم."
 )
-NO_MODEL = "هنوز هیچ مدلی وصل نیست؛ این فقط اسکلت رباته. /help رو بزن."
+UNKNOWN = "این دستور رو نمی‌شناسم. /help رو بزن."
 
 
-def _command_name(text: str) -> str:
+def command_name(text: str) -> str:
+    """'/Ping@my_bot arg' -> '/ping'; plain text -> ''."""
     stripped = text.strip()
     first = stripped.split(maxsplit=1)[0] if stripped else ""
+    if not first.startswith("/"):
+        return ""
     return first.split("@")[0].lower()
 
 
-def reply_for(text: str) -> str:
-    cmd = _command_name(text)
+def reply_for(text: str) -> Optional[str]:
+    """Answer for the simple commands, or None when the message needs something else."""
+    cmd = command_name(text)
     if cmd == "/ping":
         return "pong"
-    if cmd == "/status":
-        return (
-            f"روشنه. حالت: webhook روی ورسل. پایتون {platform.python_version()}. "
-            "جلوگیری از پیام تکراری: فعال. مدل: وصل نیست."
-        )
     if cmd in ("/start", "/help"):
         return HELP
-    return NO_MODEL
+    return None

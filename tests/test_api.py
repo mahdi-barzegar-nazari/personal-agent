@@ -90,10 +90,11 @@ def test_oversized_body_is_413_without_reading_it(monkeypatch):
 
 def test_real_env_wiring_builds_deps(monkeypatch):
     for k, v in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "5", "WEBHOOK_SECRET": "w" * 20,
-                 "SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SECRET_KEY": "k"}.items():
+                 "SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SECRET_KEY": "k", "GROQ_API_KEYS": "gsk_x"}.items():
         monkeypatch.setenv(k, v)
     deps, problems = vercel_app._build_deps()
     assert problems == [] and deps.owner_id == 5
+    assert callable(deps.respond)
     for k in ("TELEGRAM_BOT_TOKEN", "WEBHOOK_SECRET"):
         monkeypatch.delenv(k)
     deps, problems = vercel_app._build_deps()

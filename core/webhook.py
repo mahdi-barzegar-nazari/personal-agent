@@ -9,11 +9,12 @@ import logging
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from core import auth, commands
+from core import auth
 
 log = logging.getLogger("agent.webhook")
 
 MAX_BODY_BYTES = 1_000_000
+INTERNAL_ERROR = "یه خطای داخلی پیش اومد؛ لاگ ورسل رو ببین."
 
 
 @dataclass
@@ -22,6 +23,7 @@ class Deps:
     webhook_secret: str
     store: object                      # needs claim_update(int) -> bool and release_update(int)
     send: Callable[[int, str], None]   # send(chat_id, text); raises on failure
+    respond: Callable[[int, str], str]  # respond(chat_id, text) -> reply text
 
 
 def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
@@ -62,7 +64,13 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
         return 200
 
     try:
-        deps.send(chat["id"], commands.reply_for(text))
+        reply = deps.respond(chat["id"], text)
+    except Exception as exc:  # the update is already claimed: answer with an error instead of retrying
+        log.error("Building the reply failed (%s: %s).", type(exc).__name__, exc)
+        reply = INTERNAL_ERROR
+
+    try:
+        deps.send(chat["id"], reply)
     except Exception as exc:
         log.error("Sending the reply failed (%s: %s); releasing the update so a retry can work.", type(exc).__name__, exc)
         try:

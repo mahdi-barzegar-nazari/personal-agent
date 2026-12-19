@@ -13,8 +13,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import Settings  # noqa: E402
 from core import webhook  # noqa: E402
+from core.chat import Responder  # noqa: E402
 from services import telegram_api  # noqa: E402
+from services.llm import GroqClient  # noqa: E402
+from services.memory import Memory, Usage  # noqa: E402
 from services.store import SupabaseStore  # noqa: E402
+from services.supabase_rest import RestClient  # noqa: E402
 from utils.log import setup_logging  # noqa: E402
 
 setup_logging()
@@ -27,11 +31,19 @@ def _build_deps():
     problems = settings.problems()
     if problems:
         return None, problems
+    rest = RestClient(settings.supabase_url, settings.supabase_key)
+    responder = Responder(
+        GroqClient(settings.groq_keys, settings.groq_model), Memory(rest), Usage(rest),
+        model_name=settings.groq_model, key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
+        daily_warn=settings.daily_warn,
+        history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
+    )
     deps = webhook.Deps(
         owner_id=settings.owner_id,
         webhook_secret=settings.webhook_secret,
         store=SupabaseStore(settings.supabase_url, settings.supabase_key),
         send=lambda chat_id, text: telegram_api.send_message(settings.telegram_token, chat_id, text),
+        respond=responder.respond,
     )
     return deps, []
 

@@ -1,12 +1,20 @@
 # personal-agent
 
-Personal AI agent with a Telegram interface, running as a webhook on Vercel. Current step: owner-only skeleton (no model yet).
+Personal AI assistant with a Telegram interface, running as a webhook on Vercel. Current step: chat with a Groq model,
+memory in Supabase, no tools yet (the model cannot run or read anything; its system prompt says so).
 
 - Only `OWNER_TELEGRAM_ID` gets answers, only in a private chat. Everyone else is ignored silently.
 - Entrypoint is `app.py` (plain WSGI app named `app`). Telegram POSTs to `/api/webhook` with a secret header; wrong secret -> 403.
-- Handled update ids are stored in Supabase (`sql/001_agent_processed_updates.sql`) so retries never run twice.
+- Flow: owner check -> dedupe update id (Supabase) -> daily counter -> last N messages from Supabase -> Groq (keys rotate on
+  429/401/5xx/timeout) -> save the exchange -> reply.
+- Limits are soft for the owner: `DAILY_WARN` (default 400) only appends a warning line; `DAILY_LIMIT` (default 2000) is a
+  runaway safety net. If the counter is unavailable the chat keeps working.
+- Commands: `/ping`, `/status` (model, keys, today's usage), `/reset` (clear memory), `/help`.
 - Secrets live in Vercel environment variables only. See `.env.example` for the names.
-- `GET /api/webhook` (or any GET) returns which settings are missing (names only, never values).
+- `GET /api/webhook` returns which settings are missing (names only, never values).
+- SQL to run once in Supabase, in order: `sql/001_agent_processed_updates.sql`, `sql/002_agent_memory_and_usage.sql`.
 - Register the webhook: `python scripts/set_webhook.py https://YOUR-PROJECT.vercel.app/api/webhook`
 - Tests: `pip install -r requirements-dev.txt && pytest`
-- Housekeeping later: the table only grows; delete rows older than a few days from time to time.
+- Housekeeping later: `agent_processed_updates` and `agent_messages` only grow; delete old rows from time to time.
+- Free-tier limits change. Groq's published limits are per model and per organization, so extra keys from the same
+  account do not add quota. Groq itself enforces the real limit; the bot reports it honestly when it hits.
