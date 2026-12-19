@@ -67,3 +67,27 @@ def test_non_message_updates_are_ignored():
     photo = json.dumps({"update_id": 2, "message": {"from": {"id": OWNER}, "chat": {"id": 1, "type": "private"}}}).encode()
     assert webhook.handle(deps, photo, SECRET) == 200
     assert sender.sent == []
+
+
+def test_store_failure_reason_is_logged_and_redacted():
+    import logging
+    from services.store import StoreError
+    from utils.log import RedactingFormatter
+
+    lines = []
+
+    class H(logging.Handler):
+        def emit(self, record):
+            lines.append(RedactingFormatter("%(message)s").format(record))
+
+    logger = logging.getLogger("agent.webhook")
+    handler = H()
+    logger.addHandler(handler)
+    try:
+        class Boom(FakeStore):
+            def claim_update(self, update_id):
+                raise StoreError("HTTP 404: no table sb_secret_ABCDEFGHIJKLMNOP")
+        assert webhook.handle(make_deps(Boom(), Sender()), update(), SECRET) == 500
+    finally:
+        logger.removeHandler(handler)
+    assert any("HTTP 404" in l for l in lines) and not any("ABCDEFGHIJKL" in l for l in lines)

@@ -55,7 +55,7 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
     try:
         first_time = deps.store.claim_update(update_id)
     except Exception as exc:  # fail closed: 500 makes Telegram retry later instead of risking a double run
-        log.error("Could not record the update (%s); asking Telegram to retry.", type(exc).__name__)
+        log.error("Could not record the update (%s: %s); asking Telegram to retry.", type(exc).__name__, exc)
         return 500
     if not first_time:
         log.info("Skipped a duplicate update.")
@@ -64,7 +64,7 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
     try:
         deps.send(chat["id"], commands.reply_for(text))
     except Exception as exc:
-        log.error("Sending the reply failed (%s); releasing the update so a retry can work.", type(exc).__name__)
+        log.error("Sending the reply failed (%s: %s); releasing the update so a retry can work.", type(exc).__name__, exc)
         try:
             deps.store.release_update(update_id)
         except Exception:

@@ -65,3 +65,15 @@ def test_telegram_set_webhook_payload(monkeypatch):
         assert payload["drop_pending_updates"] is True
     finally:
         stub.close()
+
+
+def test_store_error_message_has_status_and_postgrest_reason_but_no_key():
+    body = b'{"code":"PGRST205","message":"Could not find the table public.agent_processed_updates"}'
+    stub = StubServer(lambda m, p, h, b: (404, body))
+    try:
+        with pytest.raises(StoreError) as exc:
+            SupabaseStore(stub.url, "sb_secret_SUPERSECRETVALUE123").claim_update(1)
+        text = str(exc.value)
+        assert "404" in text and "PGRST205" in text and "SUPERSECRET" not in text
+    finally:
+        stub.close()
