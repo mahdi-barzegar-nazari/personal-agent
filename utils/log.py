@@ -2,13 +2,18 @@
 import logging
 import re
 
-# Telegram bot tokens look like 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-# No \b: in API URLs the token directly follows "bot" (/bot123456:AAA.../getMe).
-_TOKEN = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}")
+# No \b on the Telegram pattern: in API URLs the token directly follows "bot" (/bot123456:AAA.../getMe).
+_PATTERNS = (
+    re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}"),                              # Telegram bot token
+    re.compile(r"sb_secret_[A-Za-z0-9_-]{10,}"),                              # Supabase secret key
+    re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),  # JWT (legacy Supabase keys)
+)
 
 
 def redact(text: str) -> str:
-    return _TOKEN.sub("[REDACTED]", text)
+    for pattern in _PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    return text
 
 
 class RedactingFormatter(logging.Formatter):
@@ -17,11 +22,12 @@ class RedactingFormatter(logging.Formatter):
 
 
 def setup_logging(level: int = logging.INFO) -> None:
-    handler = logging.StreamHandler()
-    handler.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
+    if any(isinstance(h.formatter, RedactingFormatter) for h in root.handlers):
+        return  # already configured (serverless modules can be imported more than once)
+    handler = logging.StreamHandler()
+    handler.setFormatter(RedactingFormatter("%(levelname)s %(name)s: %(message)s"))
     root.handlers[:] = [handler]
     root.setLevel(level)
-    # These libraries can log request URLs, and a Telegram URL contains the bot token.
-    for noisy in ("urllib3", "requests", "TeleBot"):
+    for noisy in ("urllib3", "requests"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
