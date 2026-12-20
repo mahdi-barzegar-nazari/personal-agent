@@ -65,6 +65,7 @@ class GroqClient:
                 break
             message, failure = self._attempt(key, payload, bool(tools))
             if message is not None:
+                message["model"] = model
                 return message
             failures.append(failure)
         raise LLMError(f"all {len(order)} key(s) failed: {', '.join(failures)}")

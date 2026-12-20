@@ -101,3 +101,24 @@ def test_notice_failure_does_not_stop_the_run():
 def test_reply_stays_inside_the_telegram_limit():
     agent, *_ = make([say("ا" * 9000)])
     assert len(agent.run(1, "هدف").text) < 4096
+
+
+def test_forced_final_answer_is_told_what_really_ran_and_not_to_claim_otherwise():
+    script = [ask(tool_call("list_files", {}, "a")), ask(tool_call("read_file", {"path": "README.md"}, "b")), say("جواب")]
+    agent, llm, *_ = make(script, max_steps=2)
+    agent.run(1, "هدف")
+    nudge = llm.calls[-1]["messages"][-1]["content"]
+    assert "از کد میاد" in nudge and "list_files" in nudge and "read_file README.md" in nudge
+    assert "نگو ابزارها اجرا نشدن" in nudge and llm.calls[-1]["tools"] is None
+
+
+def test_report_names_the_models_and_the_extra_final_call():
+    script = [dict(ask(tool_call("list_files", {}, "a")), model="m-big"), dict(say("نهایی"), model="m-small")]
+    agent, *_ = make(script, max_steps=1)
+    text = agent.run(1, "هدف").text
+    assert "مدل: m-big، m-small" in text and "یک فراخوانی نهایی بدون ابزار" in text
+
+
+def test_system_prompt_asks_for_batched_calls_and_honest_guessing():
+    from core.agent import SYSTEM_PROMPT
+    assert "با هم صدا بزن" in SYSTEM_PROMPT and "حدس زدی" in SYSTEM_PROMPT and "list_files" in SYSTEM_PROMPT

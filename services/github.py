@@ -99,9 +99,18 @@ class GitHubReader:
             files = sorted((item["path"], item.get("size", 0)) for item in data["tree"] if item.get("type") == "blob")
         except (ValueError, KeyError, TypeError):
             raise ToolError("unreadable answer from GitHub") from None
+        everything = files
         files = [(p, size) for p, size in files if p.startswith(prefix)]
         lines = [f"{p}  ({size} bytes)" for p, size in files[:MAX_LISTED]]
         header = f"{repo} @ {branch}: {len(files)} file(s)" + (f" under '{prefix}'" if prefix else "")
+        if not prefix:  # one-line map of the top level, so structure questions need no extra reads
+            folders = {}
+            for path, _ in everything:
+                if "/" in path:
+                    top = path.split("/", 1)[0]
+                    folders[top] = folders.get(top, 0) + 1
+            header += "\ntop-level folders: " + (
+                ", ".join(f"{name}/ ({count} files)" for name, count in sorted(folders.items())) or "none")
         notes = []
         if len(files) > MAX_LISTED:
             notes.append(f"[only the first {MAX_LISTED} shown; use a prefix to narrow down]")

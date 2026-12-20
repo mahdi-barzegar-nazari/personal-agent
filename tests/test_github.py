@@ -147,3 +147,13 @@ def test_github_refusals_never_mention_the_token():
         assert "401" in str(exc.value) and "ghp_TESTTOKEN" not in str(exc.value)
     finally:
         stub.close()
+
+
+def test_unfiltered_listing_starts_with_a_folder_map_but_a_prefixed_one_does_not():
+    stub = api()
+    try:
+        full = reader(stub).list_files(None)
+        assert "top-level folders: core/ (2 files), tests/ (1 files)" in full
+        assert "top-level folders" not in reader(stub).list_files(None, "core/")
+    finally:
+        stub.close()
