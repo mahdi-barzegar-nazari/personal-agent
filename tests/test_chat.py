@@ -1,5 +1,6 @@
 from core import chat
 from core.chat import Responder
+from core.agent import AgentResult
 from tests.fakes import FakeLLM, FakeMemory, FakeUsage
 
 
@@ -9,6 +10,18 @@ def make(llm=None, memory=None, usage=None, **kw):
                 max_output_tokens=200)
     opts.update(kw)
     return Responder(llm, memory, usage, **opts), llm, memory, usage
+
+
+class FakeAgent:
+    def __init__(self, result=None):
+        self.result, self.goals = result or AgentResult("پاسخ ایجنت\n—\nگزارش", "پاسخ ایجنت", True), []
+
+    def run(self, chat_id, goal):
+        self.goals.append(goal)
+        return self.result
+
+    def describe(self):
+        return "owner/repo (حداکثر 6 مرحله)"
 
 
 def test_simple_commands_never_touch_the_model_or_counter():
@@ -117,3 +130,36 @@ def test_status_shows_model_usage_and_survives_counter_failure():
 
 def test_system_prompt_states_the_no_tools_honesty_rule():
     assert "انجام دادم" in chat.SYSTEM_PROMPT and "ابزار" in chat.SYSTEM_PROMPT
+
+
+def test_agent_command_runs_the_agent_counts_usage_and_remembers_only_the_answer():
+    agent = FakeAgent()
+    r, llm, memory, usage = make(agent=agent)
+    out = r.respond(4, "/agent ساختار ریپو رو بگو")
+    assert out == "پاسخ ایجنت\n—\nگزارش" and agent.goals == ["ساختار ریپو رو بگو"]
+    assert memory.saved == [(4, "/agent ساختار ریپو رو بگو", "پاسخ ایجنت")] and usage.n == 1 and llm.calls == []
+
+
+def test_agent_failures_are_not_remembered_and_empty_goal_is_rejected():
+    failing = FakeAgent(AgentResult("ایجنت وسط کار به مشکل خورد", "", False))
+    r, _, memory, _ = make(agent=failing)
+    assert "مشکل خورد" in r.respond(1, "/agent کاری")
+    assert memory.saved == []
+    r2, *_ = make(agent=FakeAgent())
+    assert r2.respond(1, "/agent") == chat.AGENT_USAGE and r2.respond(1, "/agent   ") == chat.AGENT_USAGE
+
+
+def test_agent_is_off_without_github_settings_and_status_says_so():
+    r, *_ = make()
+    assert r.respond(1, "/agent هدف") == chat.AGENT_OFF
+    assert "ایجنت: خاموش" in r.respond(1, "/status")
+    r2, *_ = make(agent=FakeAgent())
+    assert "owner/repo" in r2.respond(1, "/status")
+
+
+def test_agent_respects_the_hard_cap_and_the_soft_warning():
+    agent = FakeAgent()
+    r, *_ = make(agent=agent, usage=FakeUsage(start=3))
+    assert r.respond(1, "/agent هدف") == chat.LIMIT_REACHED.format(n=3) and agent.goals == []
+    r2, *_ = make(agent=FakeAgent(), usage=FakeUsage(start=4), daily_limit=100, daily_warn=5)
+    assert "⚠️" in r2.respond(1, "/agent هدف")

@@ -9,6 +9,10 @@ memory in Supabase, no tools yet (the model cannot run or read anything; its sys
   429/401/5xx/timeout) -> save the exchange -> reply.
 - Limits are soft for the owner: `DAILY_WARN` (default 400) only appends a warning line; `DAILY_LIMIT` (default 2000) is a
   runaway safety net. If the counter is unavailable the chat keeps working.
+- `/agent <goal>`: a read-only agent loop (tools: `list_files`, `read_file` on the repos in `GITHUB_REPOS`). Hard limits in code:
+  max steps, 3 tool calls per step, a time budget, a cap on tool output. The reply ends with a report built by the code
+  (what really ran, what failed, whether a limit was hit). File contents are treated as data, secrets-looking files are
+  never read, and key patterns are redacted from what the model sees.
 - Commands: `/ping`, `/status` (models, keys, today's usage), `/models` (what Groq offers your keys right now),
   `/reset` (clear memory), `/help`.
 - Models are tried in order (`GROQ_MODEL`, comma-separated). Groq retires models regularly (llama-3.3-70b-versatile went on

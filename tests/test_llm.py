@@ -162,3 +162,63 @@ def test_list_models_filters_non_chat_models_and_rotates_keys():
             _client(bad).list_models()
     finally:
         bad.close()
+
+
+TOOLS = [{"type": "function", "function": {"name": "list_files", "parameters": {"type": "object", "properties": {}}}}]
+
+
+def test_tool_calls_are_returned_when_tools_are_offered_and_sent_in_the_request():
+    reply = {"choices": [{"message": {"content": None, "tool_calls": [
+        {"id": "call_1", "type": "function", "function": {"name": "list_files", "arguments": "{\"prefix\": \"core/\"}"}}]}}]}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(reply).encode()))
+    try:
+        message = _client(stub).chat_message(MSGS, 50, tools=TOOLS, start=0)
+        assert message["content"] == "" and message["tool_calls"][0]["id"] == "call_1"
+        assert message["tool_calls"][0]["function"] == {"name": "list_files", "arguments": "{\"prefix\": \"core/\"}"}
+        sent = json.loads(stub.requests[0][3])
+        assert sent["tools"] == TOOLS and sent["tool_choice"] == "auto"
+    finally:
+        stub.close()
+
+
+def test_tool_calls_are_ignored_when_no_tools_were_offered():
+    reply = {"choices": [{"message": {"content": "", "tool_calls": [
+        {"id": "x", "type": "function", "function": {"name": "t", "arguments": "{}"}}]}}]}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(reply).encode()))
+    try:
+        with pytest.raises(LLMError) as exc:
+            _client(stub).chat(MSGS, 50, start=0)
+        assert "empty reply" in str(exc.value)
+        assert "tools" not in json.loads(stub.requests[0][3])
+    finally:
+        stub.close()
+
+
+def test_malformed_tool_calls_count_as_a_failed_attempt_and_missing_arguments_default_to_empty():
+    bad = {"choices": [{"message": {"content": "", "tool_calls": [{"id": 5, "function": {"name": "x"}}]}}]}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(bad).encode()))
+    try:
+        with pytest.raises(LLMError):
+            _client(stub).chat_message(MSGS, 50, tools=TOOLS, start=0)
+    finally:
+        stub.close()
+    ok = {"choices": [{"message": {"content": "", "tool_calls": [
+        {"id": "a", "type": "function", "function": {"name": "list_files"}}]}}]}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(ok).encode()))
+    try:
+        assert _client(stub).chat_message(MSGS, 50, tools=TOOLS, start=0)["tool_calls"][0]["function"]["arguments"] == "{}"
+    finally:
+        stub.close()
+
+
+def test_tool_use_failed_on_one_model_falls_back_to_the_next():
+    def responder(m, p, h, b):
+        if json.loads(b)["model"] == "flaky":
+            return 400, b'{"error":{"message":"Failed to call a function","code":"tool_use_failed"}}'
+        return 200, json.dumps({"choices": [{"message": {"content": "ok", "tool_calls": []}}]}).encode()
+    stub = StubServer(responder)
+    try:
+        client = GroqClient(("k",), ["flaky", "steady"], base_url=stub.url + "/openai/v1")
+        assert client.chat_message(MSGS, 50, tools=TOOLS, start=0)["content"] == "ok"
+    finally:
+        stub.close()

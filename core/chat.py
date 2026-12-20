@@ -31,12 +31,16 @@ MAX_REASON_CHARS = 300
 RESET_DONE = "حافظه‌ی گفتگو پاک شد."
 RESET_FAILED = "نتونستم حافظه رو پاک کنم (دیتابیس در دسترس نیست)."
 MAX_REPLY_CHARS = 3900  # Telegram's limit is 4096
+AGENT_OFF = ("ایجنت خاموشه: GITHUB_TOKEN و GITHUB_REPOS رو توی ورسل بذار "
+             "(توکن فقط‌خواندنی گیت‌هاب، و ریپوها به شکل owner/name).")
+AGENT_USAGE = "یه هدف بنویس. مثال:\n/agent ساختار ریپو رو بررسی کن و بگو هر بخش چیکار می‌کنه"
 
 
 class Responder:
     def __init__(self, llm, memory, usage, *, model_name: str, key_count: int, daily_limit: int,
-                 history_messages: int, max_output_tokens: int, daily_warn: int = 0, max_input_chars: int = 4000):
-        self.llm, self.memory, self.usage = llm, memory, usage
+                 history_messages: int, max_output_tokens: int, daily_warn: int = 0, max_input_chars: int = 4000,
+                 agent=None):
+        self.llm, self.memory, self.usage, self.agent = llm, memory, usage, agent
         self.model_name, self.key_count = model_name, key_count
         self.daily_limit, self.daily_warn = daily_limit, daily_warn
         self.history_messages = history_messages
@@ -51,6 +55,8 @@ class Responder:
             return self._status(chat_id)
         if cmd == "/models":
             return self._models()
+        if cmd == "/agent":
+            return self._run_agent(chat_id, text)
         if cmd == "/reset":
             return self._reset(chat_id)
         if cmd:
@@ -63,8 +69,9 @@ class Responder:
         except Exception as exc:
             log.error("Could not read today's usage (%s: %s)", type(exc).__name__, exc)
             used = "نامشخص"
+        agent = self.agent.describe() if self.agent else "خاموش"
         return (f"روشنه. حالت: webhook روی ورسل. مدل: {self.model_name} (Groq، {self.key_count} کلید). "
-                f"مصرف امروز: {used}. حافظه: آخرین {self.history_messages} پیام.")
+                f"مصرف امروز: {used}. حافظه: آخرین {self.history_messages} پیام. ایجنت: {agent}.")
 
     def _models(self) -> str:
         try:
@@ -82,16 +89,47 @@ class Responder:
             return RESET_FAILED
         return RESET_DONE
 
-    def _ask_model(self, chat_id: int, text: str) -> str:
+    def _gate(self, chat_id: int, text: str):
+        """Input-size check and daily counter. Returns (count_or_None, early_reply_or_None)."""
         if len(text) > self.max_input_chars:
-            return TOO_LONG.format(n=self.max_input_chars)
+            return None, TOO_LONG.format(n=self.max_input_chars)
         count = None
         try:
             count = self.usage.bump(chat_id)
         except Exception as exc:  # the counter is a guard rail, not a gate: keep chatting
             log.error("Usage counter failed (%s: %s)", type(exc).__name__, exc)
         if count is not None and count > self.daily_limit:
-            return LIMIT_REACHED.format(n=self.daily_limit)
+            return count, LIMIT_REACHED.format(n=self.daily_limit)
+        return count, None
+
+    def _with_warning(self, reply: str, count) -> str:
+        if count is not None and self.daily_warn and count >= self.daily_warn \
+                and (count - self.daily_warn) % WARN_EVERY == 0:
+            reply += WARNING.format(n=count, warn=self.daily_warn)  # shown only; not stored in memory
+        return reply
+
+    def _run_agent(self, chat_id: int, text: str) -> str:
+        if self.agent is None:
+            return AGENT_OFF
+        parts = text.strip().split(maxsplit=1)
+        goal = parts[1].strip() if len(parts) > 1 else ""
+        if not goal:
+            return AGENT_USAGE
+        count, early = self._gate(chat_id, goal)
+        if early:
+            return early
+        result = self.agent.run(chat_id, goal)
+        if result.ok:
+            try:
+                self.memory.append_pair(chat_id, f"/agent {goal}", result.answer)
+            except Exception as exc:
+                log.error("Could not save the agent exchange (%s: %s)", type(exc).__name__, exc)
+        return self._with_warning(result.text, count)
+
+    def _ask_model(self, chat_id: int, text: str) -> str:
+        count, early = self._gate(chat_id, text)
+        if early:
+            return early
 
         history, memory_ok = [], True
         try:
@@ -114,7 +152,4 @@ class Responder:
             except Exception as exc:
                 log.error("Could not save the exchange (%s: %s)", type(exc).__name__, exc)
 
-        if count is not None and self.daily_warn and count >= self.daily_warn \
-                and (count - self.daily_warn) % WARN_EVERY == 0:
-            reply += WARNING.format(n=count, warn=self.daily_warn)  # shown only; not stored in memory
-        return reply
+        return self._with_warning(reply, count)

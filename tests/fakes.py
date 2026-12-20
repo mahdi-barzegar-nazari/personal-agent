@@ -69,8 +69,11 @@ class StubServer:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n)
                 outer.requests.append((self.command, self.path, dict(self.headers), body))
-                status, payload = responder(self.command, self.path, dict(self.headers), body)
+                result = responder(self.command, self.path, dict(self.headers), body)
+                status, payload = result[0], result[1]
                 self.send_response(status)
+                if len(result) > 2:
+                    self.send_header("Content-Type", result[2])
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -140,3 +143,50 @@ class FakeUsage:
         if self.fail:
             raise RuntimeError("db down")
         return self.n
+
+
+class ScriptedLLM:
+    """Plays back prepared model messages; records what the agent sent each time."""
+
+    def __init__(self, script):
+        self.script, self.calls = list(script), []
+
+    def chat_message(self, messages, max_tokens, tools=None, start=None):
+        self.calls.append({"messages": [dict(m) for m in messages], "tools": tools})
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+def tool_call(name, arguments, call_id="c1"):
+    import json
+    args = arguments if isinstance(arguments, str) else json.dumps(arguments)
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}
+
+
+def say(text):
+    return {"content": text, "tool_calls": []}
+
+
+def ask(*calls):
+    return {"content": "", "tool_calls": list(calls)}
+
+
+class FakeTools:
+    specs = [{"type": "function", "function": {"name": "list_files"}}]
+
+    def __init__(self, results=None):
+        self.results, self.calls = results or {}, []
+
+    def describe(self):
+        return "owner/repo"
+
+    def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        outcome = self.results.get(name)
+        if callable(outcome):
+            outcome = outcome(arguments)
+        ok, text = outcome if outcome else (True, f"result of {name}")
+        label = name + (f" {arguments.get('path')}" if "path" in arguments else "")
+        return ok, text, label

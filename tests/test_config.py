@@ -67,3 +67,14 @@ def test_models_default_and_comma_separated_fallbacks():
     assert Settings.from_env(GOOD).groq_models == DEFAULT_MODELS
     assert "llama-3.3-70b-versatile" not in DEFAULT_MODELS  # retired by Groq on 2026-08-16
     assert Settings.from_env({**GOOD, "GROQ_MODEL": "a/one, b/two"}).groq_models == ("a/one", "b/two")
+
+
+def test_agent_settings_enable_together_and_are_validated():
+    s = Settings.from_env({**GOOD, "GITHUB_TOKEN": "t", "GITHUB_REPOS": "me/proj, me/two", "AGENT_MAX_STEPS": "4"})
+    assert s.agent_enabled and s.github_repos == ("me/proj", "me/two") and s.agent_max_steps == 4 and s.problems() == []
+    assert not Settings.from_env(GOOD).agent_enabled and Settings.from_env(GOOD).problems() == []
+    assert any("together" in p for p in Settings.from_env({**GOOD, "GITHUB_TOKEN": "t"}).problems())
+    assert any("together" in p for p in Settings.from_env({**GOOD, "GITHUB_REPOS": "me/proj"}).problems())
+    assert any("owner/name" in p for p in Settings.from_env({**GOOD, "GITHUB_TOKEN": "t", "GITHUB_REPOS": "nope"}).problems())
+    assert Settings.from_env({**GOOD, "AGENT_MAX_STEPS": "99"}).agent_max_steps == 6  # out of range -> default
+    assert "ghp_SECRET" not in repr(Settings.from_env({**GOOD, "GITHUB_TOKEN": "ghp_SECRET"}))

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")  # Telegram's secret_token alphabet and length limits
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # llama-3.3-70b-versatile was retired by Groq on 2026-08-16. Models are tried in this order.
 DEFAULT_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
 
@@ -47,6 +48,9 @@ class Settings:
     history_messages: int = 10
     daily_limit: int = 2000  # hard safety net, far above normal personal use
     daily_warn: int = 400    # soft threshold: only adds a warning line, never blocks
+    github_token: str = field(default="", repr=False)  # fine-grained, read-only
+    github_repos: tuple = ()  # allow-list, "owner/name"
+    agent_max_steps: int = 6
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -62,6 +66,9 @@ class Settings:
             history_messages=_env_int(env, "HISTORY_MESSAGES", 10, 0, 40),
             daily_limit=_env_int(env, "DAILY_LIMIT", 2000, 1, 100000),
             daily_warn=_env_int(env, "DAILY_WARN", 400, 0, 100000),
+            github_token=env.get("GITHUB_TOKEN", "").strip(),
+            github_repos=parse_keys(env.get("GITHUB_REPOS")),
+            agent_max_steps=_env_int(env, "AGENT_MAX_STEPS", 6, 1, 12),
         )
 
     def problems(self) -> list:
@@ -79,4 +86,12 @@ class Settings:
             found.append("SUPABASE_SECRET_KEY is not set.")
         if not self.groq_keys:
             found.append("GROQ_API_KEYS (or GROQ_API_KEY) is not set.")
+        if bool(self.github_token) != bool(self.github_repos):
+            found.append("GITHUB_TOKEN and GITHUB_REPOS must be set together (or both left out to disable the agent).")
+        if any(not _REPO_RE.match(repo) for repo in self.github_repos):
+            found.append("GITHUB_REPOS must look like owner/name,owner/name.")
         return found
+
+    @property
+    def agent_enabled(self) -> bool:
+        return bool(self.github_token and self.github_repos)

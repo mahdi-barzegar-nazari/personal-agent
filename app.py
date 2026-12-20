@@ -13,8 +13,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import Settings  # noqa: E402
 from core import webhook  # noqa: E402
+from core.agent import Agent  # noqa: E402
+from core.tools import RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
 from services import telegram_api  # noqa: E402
+from services.github import GitHubReader  # noqa: E402
 from services.llm import GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
 from services.store import SupabaseStore  # noqa: E402
@@ -32,8 +35,16 @@ def _build_deps():
     if problems:
         return None, problems
     rest = RestClient(settings.supabase_url, settings.supabase_key)
+    llm = GroqClient(settings.groq_keys, settings.groq_models)
+    agent = None
+    if settings.agent_enabled:
+        agent = Agent(
+            llm, RepoTools(GitHubReader(settings.github_token, settings.github_repos)),
+            max_steps=settings.agent_max_steps, max_output_tokens=settings.max_output_tokens,
+            notify=lambda chat_id, text: telegram_api.send_message(settings.telegram_token, chat_id, text),
+        )
     responder = Responder(
-        GroqClient(settings.groq_keys, settings.groq_models), Memory(rest), Usage(rest),
+        llm, Memory(rest), Usage(rest), agent=agent,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
