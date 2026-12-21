@@ -163,3 +163,9 @@ def test_agent_respects_the_hard_cap_and_the_soft_warning():
     assert r.respond(1, "/agent هدف") == chat.LIMIT_REACHED.format(n=3) and agent.goals == []
     r2, *_ = make(agent=FakeAgent(), usage=FakeUsage(start=4), daily_limit=100, daily_warn=5)
     assert "⚠️" in r2.respond(1, "/agent هدف")
+
+
+def test_prompts_forbid_tables_and_headings():
+    from core.agent import SYSTEM_PROMPT as AGENT_PROMPT
+    for prompt in (chat.SYSTEM_PROMPT, AGENT_PROMPT):
+        assert "جدول" in prompt and "بک‌تیک" in prompt

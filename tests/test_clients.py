@@ -77,3 +77,17 @@ def test_store_error_message_has_status_and_postgrest_reason_but_no_key():
         assert "404" in text and "PGRST205" in text and "SUPERSECRET" not in text
     finally:
         stub.close()
+
+
+def test_telegram_refusal_reason_is_included_in_the_error():
+    stub = StubServer(lambda m, p, h, b: (400, b'{"ok":false,"description":"Bad Request: can\'t parse entities"}'))
+    original = telegram_api.API
+    telegram_api.API = stub.url
+    try:
+        with pytest.raises(telegram_api.TelegramError) as exc:
+            telegram_api.send_message("123456789:TOKEN", 5, "x", parse_mode="HTML")
+        assert "HTTP 400" in str(exc.value) and "parse entities" in str(exc.value) and "TOKEN" not in str(exc.value)
+        assert json.loads(stub.requests[0][3])["parse_mode"] == "HTML"
+    finally:
+        telegram_api.API = original
+        stub.close()

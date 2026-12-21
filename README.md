@@ -25,3 +25,8 @@ memory in Supabase, no tools yet (the model cannot run or read anything; its sys
 - Housekeeping later: `agent_processed_updates` and `agent_messages` only grow; delete old rows from time to time.
 - Free-tier limits change. Groq's published limits are per model and per organization, so extra keys from the same
   account do not add quota. Groq itself enforces the real limit; the bot reports it honestly when it hits.
+
+## Telegram formatting
+Replies pass through `services/telegram_format.py`: tables become bullet lines, `**bold**`/`code` become Telegram HTML
+(plain-text retry if Telegram rejects it), every line starts with an invisible right-to-left mark so lines that begin with
+an English word are not laid out left-to-right, and long replies are split into several messages.

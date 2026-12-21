@@ -16,7 +16,7 @@ from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
 from core.tools import RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
-from services import telegram_api  # noqa: E402
+from services import telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
 from services.llm import GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
@@ -41,7 +41,7 @@ def _build_deps():
         agent = Agent(
             llm, RepoTools(GitHubReader(settings.github_token, settings.github_repos)),
             max_steps=settings.agent_max_steps, max_output_tokens=settings.max_output_tokens,
-            notify=lambda chat_id, text: telegram_api.send_message(settings.telegram_token, chat_id, text),
+            notify=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
         )
     responder = Responder(
         llm, Memory(rest), Usage(rest), agent=agent,
@@ -53,7 +53,7 @@ def _build_deps():
         owner_id=settings.owner_id,
         webhook_secret=settings.webhook_secret,
         store=SupabaseStore(settings.supabase_url, settings.supabase_key),
-        send=lambda chat_id, text: telegram_api.send_message(settings.telegram_token, chat_id, text),
+        send=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
         respond=responder.respond,
     )
     return deps, []

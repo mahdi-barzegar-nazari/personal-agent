@@ -3,6 +3,8 @@ import json
 import urllib.error
 import urllib.request
 
+from utils.log import redact
+
 API = "https://api.telegram.org"
 
 
@@ -21,7 +23,13 @@ def call(token: str, method: str, payload: dict, timeout: float = 10):
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read())
     except urllib.error.HTTPError as exc:
-        raise TelegramError(f"{method} failed: HTTP {exc.code}") from None
+        detail = ""
+        try:  # Telegram explains refusals in the JSON body, e.g. "can't parse entities"
+            detail = str(json.loads(exc.read(2000)).get("description", ""))[:200]
+        except Exception:
+            pass
+        suffix = f" ({redact(detail)})" if detail else ""
+        raise TelegramError(f"{method} failed: HTTP {exc.code}{suffix}") from None
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise TelegramError(f"{method} failed: {type(exc).__name__}") from None
     if not body.get("ok"):
@@ -29,8 +37,11 @@ def call(token: str, method: str, payload: dict, timeout: float = 10):
     return body.get("result")
 
 
-def send_message(token: str, chat_id: int, text: str) -> None:
-    call(token, "sendMessage", {"chat_id": chat_id, "text": text})
+def send_message(token: str, chat_id: int, text: str, parse_mode=None) -> None:
+    payload = {"chat_id": chat_id, "text": text}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    call(token, "sendMessage", payload)
 
 
 def set_webhook(token: str, url: str, secret: str):
