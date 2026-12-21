@@ -53,6 +53,20 @@ class GitHubReader:
     def describe(self) -> str:
         return ", ".join(self.repos)
 
+    def check(self) -> list:
+        """[(repo, ok, detail)] - can the token see each allowed repo?"""
+        results = []
+        for repo in self.repos:
+            try:
+                _, _, raw = self._get(f"/repos/{repo}", "application/vnd.github+json", 200_000)
+                branch = json.loads(raw).get("default_branch", "?")
+                results.append((repo, True, f"قابل خوندن (شاخه‌ی اصلی: {branch})"))
+            except ToolError as exc:
+                results.append((repo, False, str(exc)))
+            except (ValueError, AttributeError):
+                results.append((repo, False, "unreadable answer from GitHub"))
+        return results
+
     def resolve_repo(self, repo) -> str:
         if repo in (None, ""):
             if len(self.repos) == 1:

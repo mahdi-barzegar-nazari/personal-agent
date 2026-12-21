@@ -171,3 +171,15 @@ def test_format_rule_is_phrased_positively():
     from core.agent import SYSTEM_PROMPT as AGENT_PROMPT
     for prompt in (chat.SYSTEM_PROMPT, AGENT_PROMPT):
         assert "فهرست" in prompt and "بک‌تیک" in prompt and "نساز" not in prompt and "جدول" not in prompt
+
+
+def test_selftest_command_and_plain_chat_honesty_rules():
+    class Fake:
+        def run(self):
+            return "نتیجه‌ی چک"
+    r, *_ = make(selftest=Fake())
+    assert r.respond(1, "/selftest") == "نتیجه‌ی چک"
+    r2, *_ = make()
+    assert r2.respond(1, "/selftest") == chat.SELFTEST_OFF
+    assert "/agent" in chat.SYSTEM_PROMPT and "گفتگوی قبلی" in chat.SYSTEM_PROMPT
+    assert "/selftest" in r.respond(1, "/help")

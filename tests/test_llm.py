@@ -222,3 +222,20 @@ def test_tool_use_failed_on_one_model_falls_back_to_the_next():
         assert client.chat_message(MSGS, 50, tools=TOOLS, start=0)["content"] == "ok"
     finally:
         stub.close()
+
+
+def test_check_keys_reports_each_key_by_number_and_returns_model_ids():
+    body = json.dumps({"data": [{"id": "openai/gpt-oss-120b"}, {"id": "whisper-large-v3"}]}).encode()
+
+    def responder(m, p, h, b):
+        key = {k.lower(): v for k, v in h.items()}["authorization"]
+        return (401, b"{}") if key.endswith("key-a") else (200, body)
+    stub = StubServer(responder)
+    try:
+        results, ids = _client(stub).check_keys()
+        assert results == [(1, False, "HTTP 401"), (2, True, "OK")]
+        assert ids == ["openai/gpt-oss-120b", "whisper-large-v3"]  # unfiltered: the self-test needs every id
+    finally:
+        stub.close()
+    results, ids = GroqClient(("k",), "m", timeout=1, base_url="http://127.0.0.1:9/openai/v1").check_keys()
+    assert results[0][1] is False and ids == []

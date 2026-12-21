@@ -16,7 +16,8 @@ from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
 from core.tools import RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
-from services import telegram_format  # noqa: E402
+from core.selftest import SelfTest  # noqa: E402
+from services import telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
 from services.llm import GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
@@ -36,15 +37,20 @@ def _build_deps():
         return None, problems
     rest = RestClient(settings.supabase_url, settings.supabase_key)
     llm = GroqClient(settings.groq_keys, settings.groq_models)
+    store = SupabaseStore(settings.supabase_url, settings.supabase_key)
+    memory, usage = Memory(rest), Usage(rest)
+    reader = GitHubReader(settings.github_token, settings.github_repos) if settings.agent_enabled else None
     agent = None
-    if settings.agent_enabled:
+    if reader:
         agent = Agent(
-            llm, RepoTools(GitHubReader(settings.github_token, settings.github_repos)),
+            llm, RepoTools(reader),
             max_steps=settings.agent_max_steps, max_output_tokens=settings.max_output_tokens,
             notify=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
         )
+    selftest = SelfTest(store, memory, usage, llm, settings.groq_models, reader,
+                        webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token))
     responder = Responder(
-        llm, Memory(rest), Usage(rest), agent=agent,
+        llm, memory, usage, agent=agent, selftest=selftest,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
@@ -52,7 +58,7 @@ def _build_deps():
     deps = webhook.Deps(
         owner_id=settings.owner_id,
         webhook_secret=settings.webhook_secret,
-        store=SupabaseStore(settings.supabase_url, settings.supabase_key),
+        store=store,
         send=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
         respond=responder.respond,
     )

@@ -107,6 +107,22 @@ class GroqClient:
         # Reasoning models spend part of max_tokens on thinking; an empty answer usually means it ran out.
         return None, "empty reply (ran out of tokens)" if choice.get("finish_reason") == "length" else "empty reply"
 
+    def check_keys(self):
+        """Tries every key on GET /models. Returns ([(number, ok, label)], all_model_ids). Never returns keys."""
+        results, ids = [], []
+        for number, key in enumerate(self.keys, 1):
+            request = urllib.request.Request(f"{self.base_url}/models", headers=self._headers(key))
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    data = json.loads(response.read())["data"]
+                results.append((number, True, "OK"))
+                ids = ids or sorted(i["id"] for i in data if isinstance(i, dict) and isinstance(i.get("id"), str))
+            except urllib.error.HTTPError as exc:
+                results.append((number, False, f"HTTP {exc.code}"))
+            except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+                results.append((number, False, type(exc).__name__))
+        return results, ids
+
     def list_models(self) -> list:
         """IDs of the chat models this account can use right now (whisper, tts, guard models are left out)."""
         last = "no keys"

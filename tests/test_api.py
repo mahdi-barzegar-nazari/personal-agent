@@ -79,11 +79,19 @@ def test_health_ok_when_configured(monkeypatch):
         server.shutdown()
 
 
-def test_oversized_body_is_413_without_reading_it(monkeypatch):
-    monkeypatch.setattr(vercel_app, "_deps_factory", lambda: (make_deps(), []))
+def test_oversized_body_is_refused_without_reading_or_processing_it(monkeypatch):
+    built = []
+    monkeypatch.setattr(vercel_app, "_deps_factory", lambda: built.append(1) or (make_deps(), []))
     server, url = _serve()
     try:
-        assert _send(url, b"x" * 1_000_001) == 413
+        # The server answers 413 and closes without reading the body, so a client that is still sending may see
+        # either the 413 or a connection reset; both mean "refused". What must hold: nothing was processed.
+        try:
+            outcome = _send(url, b"x" * 1_000_001)
+        except (ConnectionError, urllib.error.URLError):
+            outcome = "reset"
+        assert outcome in (413, "reset")
+        assert built == []
     finally:
         server.shutdown()
 
@@ -94,7 +102,7 @@ def test_real_env_wiring_builds_deps(monkeypatch):
         monkeypatch.setenv(k, v)
     deps, problems = vercel_app._build_deps()
     assert problems == [] and deps.owner_id == 5
-    assert callable(deps.respond)
+    assert callable(deps.respond) and deps.respond.__self__.selftest is not None
     for k in ("TELEGRAM_BOT_TOKEN", "WEBHOOK_SECRET"):
         monkeypatch.delenv(k)
     deps, problems = vercel_app._build_deps()

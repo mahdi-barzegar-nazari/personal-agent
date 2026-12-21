@@ -122,3 +122,19 @@ def test_report_names_the_models_and_the_extra_final_call():
 def test_system_prompt_asks_for_batched_calls_and_honest_guessing():
     from core.agent import SYSTEM_PROMPT
     assert "با هم صدا بزن" in SYSTEM_PROMPT and "حدس زدی" in SYSTEM_PROMPT and "list_files" in SYSTEM_PROMPT
+
+
+def test_report_says_how_much_of_the_repo_was_really_read():
+    tools = FakeTools({"list_files": (True, "me/proj @ main: 41 file(s)\ntop-level folders: core/ (6 files)\na.py")})
+    agent, *_ = make([ask(tool_call("list_files", {}, "a"), tool_call("read_file", {"path": "x.py"}, "b")), say("ok")], tools=tools)
+    text = agent.run(1, "هدف").text
+    assert "پوشش: از 41 فایل ریپو، 1 تا خونده شد" in text and "حدسه" in text
+
+
+def test_coverage_line_ignores_prefixed_listings_and_is_absent_when_everything_was_read():
+    tools = FakeTools({"list_files": (True, "me/proj @ main: 3 file(s) under 'core/'\nx")})
+    agent, *_ = make([ask(tool_call("list_files", {"prefix": "core/"}, "a")), say("ok")], tools=tools)
+    assert "پوشش" not in agent.run(1, "هدف").text
+    tools2 = FakeTools({"list_files": (True, "me/proj @ main: 1 file(s)\ntop-level folders: none\nx.py")})
+    agent2, *_ = make([ask(tool_call("list_files", {}, "a"), tool_call("read_file", {"path": "x.py"}, "b")), say("ok")], tools=tools2)
+    assert "پوشش" not in agent2.run(1, "هدف").text

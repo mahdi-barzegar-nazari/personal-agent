@@ -157,3 +157,13 @@ def test_unfiltered_listing_starts_with_a_folder_map_but_a_prefixed_one_does_not
         assert "top-level folders" not in reader(stub).list_files(None, "core/")
     finally:
         stub.close()
+
+
+def test_check_reports_each_allowed_repo():
+    stub = api()
+    try:
+        results = reader(stub, repos=("me/proj", "me/missing")).check()
+        assert results[0][:2] == ("me/proj", True) and "main" in results[0][2]
+        assert results[1][:2] == ("me/missing", False) and "not found" in results[1][2]
+    finally:
+        stub.close()
