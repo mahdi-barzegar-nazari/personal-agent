@@ -165,7 +165,9 @@ def test_agent_respects_the_hard_cap_and_the_soft_warning():
     assert "⚠️" in r2.respond(1, "/agent هدف")
 
 
-def test_prompts_forbid_tables_and_headings():
+def test_format_rule_is_phrased_positively():
+    # A negative rule ("don't make tables/headings") made the model echo its last word, "نساز", as the first line
+    # of an answer. The rule must say what to do, and must not contain the word that leaked.
     from core.agent import SYSTEM_PROMPT as AGENT_PROMPT
     for prompt in (chat.SYSTEM_PROMPT, AGENT_PROMPT):
-        assert "جدول" in prompt and "بک‌تیک" in prompt
+        assert "فهرست" in prompt and "بک‌تیک" in prompt and "نساز" not in prompt and "جدول" not in prompt
