@@ -31,6 +31,9 @@ MODEL_DOWN = ("الان مدل جواب نمی‌ده. چیزی ذخیره نش�
 MODELS_HEADER = "مدل‌های چت که الان در دسترسن (برای عوض کردن، GROQ_MODEL رو توی ورسل بذار؛ چند مدل با ویرگول = به ترتیب):"
 MODELS_FAILED = "نتونستم لیست مدل‌ها رو بگیرم: {reason}"
 MAX_REASON_CHARS = 300
+DUO_OFF = "دوئو در دسترس نیست."
+DUO_USAGE = "یه هدف بنویس. مثال:\n/duo یه README خوب برای این پروژه بنویس"
+RTL_USAGE = "بعد از /rtl متنی که می‌خوای راست‌چین بشه رو بنویس و جواب من رو کپی کن؛ علامت نامرئی راست‌به‌چپ همراهشه."
 SELFTEST_OFF = "چک اتصال‌ها در دسترس نیست."
 RESET_DONE = "حافظه‌ی گفتگو پاک شد."
 RESET_FAILED = "نتونستم حافظه رو پاک کنم (دیتابیس در دسترس نیست)."
@@ -43,9 +46,9 @@ AGENT_USAGE = "یه هدف بنویس. مثال:\n/agent ساختار ریپو �
 class Responder:
     def __init__(self, llm, memory, usage, *, model_name: str, key_count: int, daily_limit: int,
                  history_messages: int, max_output_tokens: int, daily_warn: int = 0, max_input_chars: int = 4000,
-                 agent=None, selftest=None):
+                 agent=None, selftest=None, duo=None):
         self.llm, self.memory, self.usage, self.agent = llm, memory, usage, agent
-        self.selftest = selftest
+        self.selftest, self.duo = selftest, duo
         self.model_name, self.key_count = model_name, key_count
         self.daily_limit, self.daily_warn = daily_limit, daily_warn
         self.history_messages = history_messages
@@ -62,6 +65,10 @@ class Responder:
             return self._models()
         if cmd == "/agent":
             return self._run_agent(chat_id, text)
+        if cmd == "/duo":
+            return self._run_duo(chat_id, text)
+        if cmd == "/rtl":
+            return self._rtl(text)
         if cmd == "/selftest":
             return self.selftest.run() if self.selftest else SELFTEST_OFF
         if cmd == "/reset":
@@ -77,8 +84,9 @@ class Responder:
             log.error("Could not read today's usage (%s: %s)", type(exc).__name__, exc)
             used = "نامشخص"
         agent = self.agent.describe() if self.agent else "خاموش"
+        duo = self.duo.describe() if self.duo else "خاموش"
         return (f"روشنه. حالت: webhook روی ورسل. مدل: {self.model_name} (Groq، {self.key_count} کلید). "
-                f"مصرف امروز: {used}. حافظه: آخرین {self.history_messages} پیام. ایجنت: {agent}.")
+                f"مصرف امروز: {used}. حافظه: آخرین {self.history_messages} پیام. ایجنت: {agent}. دوئو: {duo}.")
 
     def _models(self) -> str:
         try:
@@ -114,6 +122,28 @@ class Responder:
                 and (count - self.daily_warn) % WARN_EVERY == 0:
             reply += WARNING.format(n=count, warn=self.daily_warn)  # shown only; not stored in memory
         return reply
+
+    def _rtl(self, text: str) -> str:
+        parts = text.strip().split(maxsplit=1)
+        return parts[1] if len(parts) > 1 and parts[1].strip() else RTL_USAGE
+
+    def _run_duo(self, chat_id: int, text: str) -> str:
+        if self.duo is None:
+            return DUO_OFF
+        parts = text.strip().split(maxsplit=1)
+        goal = parts[1].strip() if len(parts) > 1 else ""
+        if not goal:
+            return DUO_USAGE
+        count, early = self._gate(chat_id, goal)
+        if early:
+            return early
+        result = self.duo.run(chat_id, goal)
+        if result.ok:
+            try:
+                self.memory.append_pair(chat_id, f"/duo {goal}", result.answer)
+            except Exception as exc:
+                log.error("Could not save the duo exchange (%s: %s)", type(exc).__name__, exc)
+        return self._with_warning(result.text, count)
 
     def _run_agent(self, chat_id: int, text: str) -> str:
         if self.agent is None:

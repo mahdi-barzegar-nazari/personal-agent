@@ -183,3 +183,32 @@ def test_selftest_command_and_plain_chat_honesty_rules():
     assert r2.respond(1, "/selftest") == chat.SELFTEST_OFF
     assert "/agent" in chat.SYSTEM_PROMPT and "گفتگوی قبلی" in chat.SYSTEM_PROMPT
     assert "/selftest" in r.respond(1, "/help")
+
+
+def test_duo_command_runs_counts_usage_and_remembers_only_the_final_draft():
+    class FakeDuo:
+        def __init__(self):
+            self.goals = []
+
+        def run(self, chat_id, goal):
+            self.goals.append(goal)
+            return AgentResult("نسخه نهایی\n—\nگزارش", "نسخه نهایی", True)
+
+        def describe(self):
+            return "حداکثر 3 دور"
+    duo = FakeDuo()
+    r, _, memory, usage = make(duo=duo)
+    assert r.respond(3, "/duo README بنویس") == "نسخه نهایی\n—\nگزارش" and duo.goals == ["README بنویس"]
+    assert memory.saved == [(3, "/duo README بنویس", "نسخه نهایی")] and usage.n == 1
+    assert r.respond(3, "/duo") == chat.DUO_USAGE
+    assert "دوئو: حداکثر 3 دور" in r.respond(3, "/status")
+    r2, *_ = make()
+    assert r2.respond(3, "/duo x") == chat.DUO_OFF and "دوئو: خاموش" in r2.respond(3, "/status")
+    r3, *_ = make(duo=FakeDuo(), usage=FakeUsage(start=3))
+    assert r3.respond(3, "/duo x") == chat.LIMIT_REACHED.format(n=3)
+
+
+def test_rtl_command_echoes_the_text_without_calling_the_model_or_counter():
+    r, llm, _, usage = make()
+    assert r.respond(1, "/rtl README.md رو بخون") == "README.md رو بخون"
+    assert r.respond(1, "/rtl") == chat.RTL_USAGE and llm.calls == [] and usage.n == 0

@@ -7,6 +7,7 @@ short server messages, never keys.
 """
 import json
 import random
+import re
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +18,15 @@ BASE_URL = "https://api.groq.com/openai/v1"
 # Cloudflare in front of some APIs rejects the default "Python-urllib" agent, so we identify ourselves.
 USER_AGENT = "personal-agent/0.3 (+https://github.com)"
 NOT_CHAT = ("whisper", "tts", "guard", "orpheus", "embed", "safeguard")
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
+def strip_thinking(text: str) -> str:
+    """Some reasoning models put their thoughts in <think>...</think> inside the answer; those are not for the user.
+    An unterminated <think> (the model ran out of tokens while thinking) leaves nothing usable after it."""
+    text = _THINK.sub("", text)
+    cut = re.search(r"<think>", text, re.IGNORECASE)
+    return (text[:cut.start()] if cut else text).strip()
 
 
 class LLMError(Exception):
@@ -92,7 +102,7 @@ class GroqClient:
         try:
             choice = body["choices"][0]
             raw = choice["message"]
-            text = (raw.get("content") or "").strip()
+            text = strip_thinking(raw.get("content") or "")
             calls = []
             for call in (raw.get("tool_calls") or []) if expect_tools else []:
                 function = call["function"]

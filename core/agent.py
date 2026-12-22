@@ -10,7 +10,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 log = logging.getLogger("agent.loop")
 
@@ -42,12 +42,17 @@ class AgentResult:
     text: str     # what to send to the user (answer + honest report)
     answer: str   # the model's answer alone (for memory); empty when the run failed
     ok: bool
+    events: list = field(default_factory=list)  # (ok, label) of every tool call that ran
+    models: list = field(default_factory=list)  # models that actually answered
+    steps: int = 0
+    stop: str = ""  # which limit stopped the run, if any
 
 
 class Agent:
     def __init__(self, llm, tools, *, max_steps: int, max_output_tokens: int, max_tool_chars: int = 40_000,
-                 deadline: float = 90, notify=None):
+                 deadline: float = 90, notify=None, system_prompt: str = None):
         self.llm, self.tools = llm, tools
+        self.system_prompt = system_prompt or SYSTEM_PROMPT
         self.max_steps, self.max_output_tokens = max_steps, max_output_tokens
         self.max_tool_chars, self.deadline, self.notify = max_tool_chars, deadline, notify
 
@@ -62,7 +67,7 @@ class Agent:
             except Exception as exc:
                 log.error("Start notice failed (%s)", type(exc).__name__)
 
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": goal}]
+        messages = [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": goal}]
         events, tool_chars, steps, stop = [], 0, 0, ""   # events: (ok, label)
         answer, models, final_call, repo_total = None, [], False, None
         while True:
@@ -126,7 +131,8 @@ class Agent:
                 repo_total=None) -> AgentResult:
         body = body[: MAX_REPLY_CHARS - 800]
         report = self._report(events, steps, stop, models, final_call, repo_total)
-        return AgentResult(text=body + report, answer=answer[: MAX_REPLY_CHARS], ok=ok)
+        return AgentResult(text=body + report, answer=answer[: MAX_REPLY_CHARS], ok=ok, events=list(events),
+                           models=list(models), steps=steps, stop=stop)
 
     @staticmethod
     def _report(events, steps, stop, models=(), final_call=False, repo_total=None) -> str:

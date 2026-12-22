@@ -7,6 +7,8 @@ _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")  # Telegram's secret_token a
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # llama-3.3-70b-versatile was retired by Groq on 2026-08-16. Models are tried in this order.
 DEFAULT_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
+# The critic uses a different model family on purpose: independent mistakes, less rubber-stamping.
+DEFAULT_CRITIC_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b")
 
 
 def _parse_int(raw: str) -> Optional[int]:
@@ -51,6 +53,8 @@ class Settings:
     github_token: str = field(default="", repr=False)  # fine-grained, read-only
     github_repos: tuple = ()  # allow-list, "owner/name"
     agent_max_steps: int = 6
+    critic_models: tuple = DEFAULT_CRITIC_MODELS
+    duo_max_rounds: int = 3
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -69,6 +73,8 @@ class Settings:
             github_token=env.get("GITHUB_TOKEN", "").strip(),
             github_repos=parse_keys(env.get("GITHUB_REPOS")),
             agent_max_steps=_env_int(env, "AGENT_MAX_STEPS", 6, 1, 12),
+            critic_models=parse_keys(env.get("CRITIC_MODEL")) or DEFAULT_CRITIC_MODELS,
+            duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 3, 1, 5),
         )
 
     def problems(self) -> list:

@@ -78,3 +78,13 @@ def test_agent_settings_enable_together_and_are_validated():
     assert any("owner/name" in p for p in Settings.from_env({**GOOD, "GITHUB_TOKEN": "t", "GITHUB_REPOS": "nope"}).problems())
     assert Settings.from_env({**GOOD, "AGENT_MAX_STEPS": "99"}).agent_max_steps == 6  # out of range -> default
     assert "ghp_SECRET" not in repr(Settings.from_env({**GOOD, "GITHUB_TOKEN": "ghp_SECRET"}))
+
+
+def test_duo_settings_defaults_and_overrides():
+    from config import DEFAULT_CRITIC_MODELS, DEFAULT_MODELS
+    d = Settings.from_env(GOOD)
+    assert d.critic_models == DEFAULT_CRITIC_MODELS and d.duo_max_rounds == 3
+    assert d.critic_models[0] not in DEFAULT_MODELS  # a different model family on purpose
+    o = Settings.from_env({**GOOD, "CRITIC_MODEL": "x/one, y/two", "DUO_MAX_ROUNDS": "2"})
+    assert o.critic_models == ("x/one", "y/two") and o.duo_max_rounds == 2
+    assert Settings.from_env({**GOOD, "DUO_MAX_ROUNDS": "99"}).duo_max_rounds == 3

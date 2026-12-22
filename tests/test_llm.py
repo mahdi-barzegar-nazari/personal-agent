@@ -239,3 +239,25 @@ def test_check_keys_reports_each_key_by_number_and_returns_model_ids():
         stub.close()
     results, ids = GroqClient(("k",), "m", timeout=1, base_url="http://127.0.0.1:9/openai/v1").check_keys()
     assert results[0][1] is False and ids == []
+
+
+def test_thinking_blocks_are_removed_from_reasoning_model_answers():
+    from services.llm import strip_thinking
+    assert strip_thinking("<think>فکر می‌کنم...</think>\nجواب نهایی") == "جواب نهایی"
+    assert strip_thinking("<THINK>a\nb</THINK>x<think>c</think>y") == "xy"
+    assert strip_thinking("<think>ran out of tokens while thinking") == ""
+    assert strip_thinking("متن عادی") == "متن عادی"
+    reply = {"choices": [{"message": {"content": "<think>hmm</think>سلام"}}]}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(reply).encode()))
+    try:
+        assert _client(stub).chat(MSGS, 50, start=0) == "سلام"
+    finally:
+        stub.close()
+    only_thinking = {"choices": [{"message": {"content": "<think>never finished"}, "finish_reason": "length"}]}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(only_thinking).encode()))
+    try:
+        with pytest.raises(LLMError) as exc:
+            _client(stub).chat(MSGS, 50, start=0)
+        assert "ran out of tokens" in str(exc.value)
+    finally:
+        stub.close()

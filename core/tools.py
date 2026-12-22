@@ -47,3 +47,14 @@ class RepoTools:
             return False, f"error: {exc}", label
         except Exception as exc:  # a bug must not kill the run
             return False, f"error: unexpected {type(exc).__name__}", label
+
+
+class NoTools:
+    """Used when no repository is configured: the model can only answer from what it knows."""
+    specs = []
+
+    def describe(self) -> str:
+        return "بدون ابزار"
+
+    def call(self, name: str, arguments: dict):
+        return False, "no tools are available", name

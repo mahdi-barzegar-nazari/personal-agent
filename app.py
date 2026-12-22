@@ -14,8 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import Settings  # noqa: E402
 from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
-from core.tools import RepoTools  # noqa: E402
+from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
+from core.duo import CODER_PROMPT, CRITIC_PROMPT, Duo  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from services import telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
@@ -47,10 +48,20 @@ def _build_deps():
             max_steps=settings.agent_max_steps, max_output_tokens=settings.max_output_tokens,
             notify=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
         )
-    selftest = SelfTest(store, memory, usage, llm, settings.groq_models, reader,
+    critic_llm = GroqClient(settings.groq_keys, settings.critic_models)
+    notify = lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text)  # noqa: E731
+    repo_tools = RepoTools(reader) if reader else NoTools()
+    duo = Duo(
+        Agent(llm, repo_tools, max_steps=min(4, settings.agent_max_steps), max_output_tokens=settings.max_output_tokens * 2,
+              deadline=70, system_prompt=CODER_PROMPT),
+        Agent(critic_llm, repo_tools, max_steps=3, max_output_tokens=settings.max_output_tokens,
+              deadline=50, system_prompt=CRITIC_PROMPT),
+        max_rounds=settings.duo_max_rounds, notify=notify,
+    )
+    selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token))
     responder = Responder(
-        llm, memory, usage, agent=agent, selftest=selftest,
+        llm, memory, usage, agent=agent, selftest=selftest, duo=duo,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,

@@ -102,7 +102,7 @@ def test_real_env_wiring_builds_deps(monkeypatch):
         monkeypatch.setenv(k, v)
     deps, problems = vercel_app._build_deps()
     assert problems == [] and deps.owner_id == 5
-    assert callable(deps.respond) and deps.respond.__self__.selftest is not None
+    assert callable(deps.respond) and deps.respond.__self__.selftest is not None and deps.respond.__self__.duo is not None
     for k in ("TELEGRAM_BOT_TOKEN", "WEBHOOK_SECRET"):
         monkeypatch.delenv(k)
     deps, problems = vercel_app._build_deps()
