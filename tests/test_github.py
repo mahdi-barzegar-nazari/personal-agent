@@ -167,3 +167,14 @@ def test_check_reports_each_allowed_repo():
         assert results[1][:2] == ("me/missing", False) and "not found" in results[1][2]
     finally:
         stub.close()
+
+
+def test_chunk_size_can_be_made_smaller_for_the_duo():
+    text = ("y" * 100 + "\n") * 120  # 12,120 chars
+    stub = api({"f.txt": (text.encode(), "text/plain")})
+    try:
+        small = GitHubReader("t", ("me/proj",), base=stub.url, chunk_chars=5000)
+        out = small.read_file(None, "f.txt")
+        assert "chars 0-5000 of 12120" in out and "offset=5000" in out
+    finally:
+        stub.close()

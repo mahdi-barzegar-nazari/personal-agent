@@ -138,3 +138,44 @@ def test_coverage_line_ignores_prefixed_listings_and_is_absent_when_everything_w
     tools2 = FakeTools({"list_files": (True, "me/proj @ main: 1 file(s)\ntop-level folders: none\nx.py")})
     agent2, *_ = make([ask(tool_call("list_files", {}, "a"), tool_call("read_file", {"path": "x.py"}, "b")), say("ok")], tools=tools2)
     assert "پوشش" not in agent2.run(1, "هدف").text
+
+
+def test_mid_run_model_error_still_gives_a_partial_answer_with_the_error_in_the_report():
+    agent, llm, *_ = make([ask(tool_call("list_files", {}, "a")), RuntimeError("m1: all 2 key(s) failed: HTTP 429"),
+                           say("جواب با اطلاعات ناقص")])
+    result = agent.run(1, "هدف")
+    assert result.ok and result.answer == "جواب با اطلاعات ناقص"
+    assert "مدل وسط کار خطا داد" in result.text and "HTTP 429" in result.text and "1 از 1 ابزار موفق" in result.text
+    assert llm.calls[-1]["tools"] is None and "به سقف رسید" not in result.text
+
+
+def test_oversized_final_request_is_retried_once_with_shortened_tool_results():
+    big = "x" * 5000
+    tools = FakeTools({"read_file": (True, big)})
+    agent, llm, *_ = make([ask(tool_call("read_file", {"path": "a"}, "1")), RuntimeError("HTTP 413 request too large"),
+                           RuntimeError("HTTP 413 request too large"), say("جواب از نسخه‌ی کوتاه‌شده")], tools=tools)
+    result = agent.run(1, "هدف")
+    assert result.ok and result.answer == "جواب از نسخه‌ی کوتاه‌شده"
+    first_final = [m for m in llm.calls[-2]["messages"] if m["role"] == "tool"][0]["content"]
+    retried = [m for m in llm.calls[-1]["messages"] if m["role"] == "tool"][0]["content"]
+    assert len(first_final) > 5000 and len(retried) < 1500 and "shortened" in retried
+
+
+def test_failure_of_both_final_attempts_is_reported_as_failure_with_the_reason():
+    agent, *_ = make([ask(tool_call("list_files", {}, "a")), RuntimeError("one"), RuntimeError("two"), RuntimeError("three")])
+    result = agent.run(1, "هدف")
+    assert not result.ok and "three" in result.text
+
+
+def test_first_call_failure_with_nothing_gathered_fails_fast_without_extra_calls():
+    agent, llm, *_ = make([RuntimeError("HTTP 401")])
+    result = agent.run(1, "هدف")
+    assert not result.ok and "HTTP 401" in result.text and len(llm.calls) == 1
+
+
+def test_a_length_cut_answer_is_flagged_as_possibly_incomplete():
+    agent, *_ = make([dict(say("متن نیمه‌کاره"), finish_reason="length")])
+    result = agent.run(1, "هدف")
+    assert result.ok and result.truncated and "ممکنه ناقص بریده شده باشه" in result.text
+    agent2, *_ = make([dict(say("کامل"), finish_reason="stop")])
+    assert not agent2.run(1, "هدف").truncated

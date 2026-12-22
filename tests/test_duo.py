@@ -90,7 +90,7 @@ def test_coder_failure_in_round_one_reports_failure_but_in_later_rounds_keeps_th
 def test_critic_failure_keeps_the_draft_and_says_the_review_is_missing():
     duo, _ = make([result("پیش‌نویس")], [result("", ok=False)])
     out = duo.run(1, "هدف")
-    assert out.ok and out.answer == "پیش‌نویس" and "منتقد جواب نداد" in out.text and "تأیید نگرفت (critic failed)" in out.text
+    assert out.ok and out.answer == "پیش‌نویس" and "منتقد جواب نداد" in out.text and "این نسخه نقد نشد (critic failed)" in out.text
 
 
 def test_time_limit_stops_before_the_next_step():
@@ -115,3 +115,23 @@ def test_real_agents_work_without_any_tools_and_use_their_own_prompts():
     assert out.ok and out.answer == "پیش‌نویس بدون ابزار" and "منتقد تأیید کرد" in out.text
     assert coder_llm.calls[0]["messages"][0]["content"] == "PROMPT-CODER" and coder_llm.calls[0]["tools"] == []
     assert critic_llm.calls[0]["messages"][0]["content"] == "PROMPT-CRITIC"
+
+
+def test_critic_failure_shows_the_reason_and_says_the_draft_was_not_reviewed():
+    failed = AgentResult(text="ایجنت وسط کار به مشکل خورد: qwen: HTTP 413 request too large\n\n—\nگزارش", answer="", ok=False)
+    duo, _ = make([result("پیش‌نویس")], [failed])
+    out = duo.run(1, "هدف")
+    assert "منتقد جواب نداد (ایجنت وسط کار به مشکل خورد: qwen: HTTP 413 request too large)" in out.text
+    assert "این نسخه نقد نشد (critic failed)" in out.text and "ایرادهای باز مانده زیرشه" not in out.text
+
+
+def test_truncated_coder_draft_is_flagged():
+    cut = AgentResult(text="a", answer="نیمه", ok=True, truncated=True)
+    duo, _ = make([cut], [result(APPROVE)])
+    assert "ممکنه ناقص بریده شده باشه" in duo.run(1, "هدف").text
+
+
+def test_prompts_point_to_real_files_for_names_and_commands():
+    from core.duo import CODER_PROMPT, CRITIC_PROMPT
+    assert ".env.example" in CODER_PROMPT and "کامل تمومش کن" in CODER_PROMPT and "نساز" not in CODER_PROMPT
+    assert "حداکثر ۴ فایل" in CRITIC_PROMPT and "حکم بده" in CRITIC_PROMPT

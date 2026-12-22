@@ -113,7 +113,7 @@ class GroqClient:
         except (KeyError, IndexError, TypeError, AttributeError):
             return None, "unexpected answer"
         if text or calls:
-            return {"content": text, "tool_calls": calls}, None
+            return {"content": text, "tool_calls": calls, "finish_reason": choice.get("finish_reason")}, None
         # Reasoning models spend part of max_tokens on thinking; an empty answer usually means it ran out.
         return None, "empty reply (ran out of tokens)" if choice.get("finish_reason") == "length" else "empty reply"
 

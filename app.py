@@ -50,12 +50,13 @@ def _build_deps():
         )
     critic_llm = GroqClient(settings.groq_keys, settings.critic_models)
     notify = lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text)  # noqa: E731
-    repo_tools = RepoTools(reader) if reader else NoTools()
+    # Free tiers limit tokens per request, so the duo reads smaller chunks and stops gathering earlier than /agent.
+    duo_tools = RepoTools(GitHubReader(settings.github_token, settings.github_repos, chunk_chars=5000)) if reader else NoTools()
     duo = Duo(
-        Agent(llm, repo_tools, max_steps=min(4, settings.agent_max_steps), max_output_tokens=settings.max_output_tokens * 2,
-              deadline=70, system_prompt=CODER_PROMPT),
-        Agent(critic_llm, repo_tools, max_steps=3, max_output_tokens=settings.max_output_tokens,
-              deadline=50, system_prompt=CRITIC_PROMPT),
+        Agent(llm, duo_tools, max_steps=min(4, settings.agent_max_steps), max_output_tokens=settings.max_output_tokens * 2,
+              max_tool_chars=14_000, deadline=70, system_prompt=CODER_PROMPT),
+        Agent(critic_llm, duo_tools, max_steps=3, max_output_tokens=int(settings.max_output_tokens * 1.5),
+              max_tool_chars=10_000, deadline=50, system_prompt=CRITIC_PROMPT),
         max_rounds=settings.duo_max_rounds, notify=notify,
     )
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,

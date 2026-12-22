@@ -44,7 +44,8 @@ def clean_path(path) -> str:
 
 
 class GitHubReader:
-    def __init__(self, token: str, repos, timeout: float = 15, base: str = API):
+    def __init__(self, token: str, repos, timeout: float = 15, base: str = API, chunk_chars: int = READ_CHUNK_CHARS):
+        self.chunk_chars = chunk_chars
         self.token = token
         self.repos = list(repos)
         self.timeout = timeout
@@ -153,7 +154,7 @@ class GitHubReader:
         if b"\x00" in raw[:4000]:
             raise ToolError("binary file, not shown")
         text = raw.decode("utf-8", errors="replace")
-        chunk = text[offset:offset + READ_CHUNK_CHARS]
+        chunk = text[offset:offset + self.chunk_chars]
         end = offset + len(chunk)
         more = end < len(text)
         total = f"{len(text)}+" if clipped else str(len(text))
