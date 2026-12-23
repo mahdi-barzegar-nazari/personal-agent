@@ -38,6 +38,7 @@ SELFTEST_OFF = "چک اتصال‌ها در دسترس نیست."
 RESET_DONE = "حافظه‌ی گفتگو پاک شد."
 RESET_FAILED = "نتونستم حافظه رو پاک کنم (دیتابیس در دسترس نیست)."
 MAX_REPLY_CHARS = 3900  # Telegram's limit is 4096
+MEMORY_ANSWER_CHARS = 3000  # long agent/duo answers are stored shortened, so the history cannot blow up the context
 AGENT_OFF = ("ایجنت خاموشه: GITHUB_TOKEN و GITHUB_REPOS رو توی ورسل بذار "
              "(توکن فقط‌خواندنی گیت‌هاب، و ریپوها به شکل owner/name).")
 AGENT_USAGE = "یه هدف بنویس. مثال:\n/agent ساختار ریپو رو بررسی کن و بگو هر بخش چیکار می‌کنه"
@@ -140,7 +141,7 @@ class Responder:
         result = self.duo.run(chat_id, goal)
         if result.ok:
             try:
-                self.memory.append_pair(chat_id, f"/duo {goal}", result.answer)
+                self.memory.append_pair(chat_id, f"/duo {goal}", result.answer[:MEMORY_ANSWER_CHARS])
             except Exception as exc:
                 log.error("Could not save the duo exchange (%s: %s)", type(exc).__name__, exc)
         return self._with_warning(result.text, count)
@@ -158,7 +159,7 @@ class Responder:
         result = self.agent.run(chat_id, goal)
         if result.ok:
             try:
-                self.memory.append_pair(chat_id, f"/agent {goal}", result.answer)
+                self.memory.append_pair(chat_id, f"/agent {goal}", result.answer[:MEMORY_ANSWER_CHARS])
             except Exception as exc:
                 log.error("Could not save the agent exchange (%s: %s)", type(exc).__name__, exc)
         return self._with_warning(result.text, count)

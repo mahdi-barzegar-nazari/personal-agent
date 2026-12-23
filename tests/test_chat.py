@@ -212,3 +212,11 @@ def test_rtl_command_echoes_the_text_without_calling_the_model_or_counter():
     r, llm, _, usage = make()
     assert r.respond(1, "/rtl README.md رو بخون") == "README.md رو بخون"
     assert r.respond(1, "/rtl") == chat.RTL_USAGE and llm.calls == [] and usage.n == 0
+
+
+def test_long_agent_answers_are_stored_shortened_but_sent_in_full():
+    long_answer = "ا" * 8000
+    agent = FakeAgent(AgentResult(long_answer + "\n—\nگزارش", long_answer, True))
+    r, _, memory, _ = make(agent=agent)
+    out = r.respond(1, "/agent هدف")
+    assert long_answer in out and len(memory.saved[0][2]) == chat.MEMORY_ANSWER_CHARS

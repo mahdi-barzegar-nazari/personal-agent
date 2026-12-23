@@ -134,4 +134,41 @@ def test_truncated_coder_draft_is_flagged():
 def test_prompts_point_to_real_files_for_names_and_commands():
     from core.duo import CODER_PROMPT, CRITIC_PROMPT
     assert ".env.example" in CODER_PROMPT and "کامل تمومش کن" in CODER_PROMPT and "نساز" not in CODER_PROMPT
-    assert "حداکثر ۴ فایل" in CRITIC_PROMPT and "حکم بده" in CRITIC_PROMPT
+    assert "حداکثر ۴ فایل" in CRITIC_PROMPT and "حکم بده" in CRITIC_PROMPT and "ایراد:" in CRITIC_PROMPT and "چک‌شده:" in CRITIC_PROMPT
+
+
+def test_open_issues_keeps_only_real_problems_and_whole_items():
+    from core.duo import open_issues
+    body = ("- چک‌شده: نصب درسته\n- ایراد: هدر اشتباهه؛ در app.py نوشته X-Telegram-Bot-Api-Secret-Token\n"
+            "- **ایراد:** gunicorn نصب نیست\n- چک‌شده: دستورها کامله")
+    out = open_issues(body)
+    assert "هدر اشتباهه" in out and "gunicorn نصب نیست" in out and "چک‌شده" not in out and out.count("•") == 2
+
+
+def test_open_issues_never_cuts_mid_item_and_says_how_many_did_not_fit():
+    from core.duo import open_issues
+    body = "\n".join(f"- ایراد: مورد شماره {i} " + "الف" * 80 for i in range(10))
+    out = open_issues(body, limit=400)
+    assert "(+" in out and "مورد دیگه هم بود" in out
+    shown = [line for line in out.split("\n") if line.startswith("•")]
+    assert shown and all(line.rstrip().endswith("الف") for line in shown)   # every shown item is complete
+
+
+def test_open_issues_fallbacks_when_the_critic_ignored_the_labels():
+    from core.duo import open_issues
+    assert "مشکل یک" in open_issues("- مشکل یک\n- مشکل دو") and "مشکل دو" in open_issues("- مشکل یک\n- مشکل دو")
+    assert open_issues("فقط یک جمله‌ی بدون فهرست") == "• فقط یک جمله‌ی بدون فهرست"
+
+
+def test_unresolved_output_lists_only_issues_and_long_input_is_clipped_with_a_marker():
+    critic = result("VERDICT: REVISE\n- چک‌شده: الف\n- ایراد: مشکل واقعی")
+    duo, _ = make([result("ن" * 6000)], [critic], max_rounds=1)
+    out = duo.run(1, "هدف")
+    assert "مشکل واقعی" in out.text and "چک‌شده: الف" not in out.text
+    assert "بقیه برای این مرحله بریده شد" in duo.critic.prompts[0]   # the critic was told the draft was clipped
+
+
+def test_long_draft_in_the_output_is_cut_with_a_note():
+    duo, _ = make([result("پ" * 12000)], [result(APPROVE)])
+    out = duo.run(1, "هدف")
+    assert "بقیه‌ی نسخه به‌خاطر طولانی بودن بریده شد" in out.text and len(out.answer) <= 9000

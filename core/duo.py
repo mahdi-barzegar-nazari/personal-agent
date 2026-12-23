@@ -24,8 +24,9 @@ CODER_PROMPT = (
 )
 CRITIC_PROMPT = (
     "تو «منتقد» سخت‌گیر هستی و کارت پیدا کردن ایرادهای واقعیه، نه تأیید کردن. خط اول جوابت باید دقیقاً "
-    "`VERDICT: APPROVE` یا `VERDICT: REVISE` باشه. بعدش فهرست خط‌تیره‌ای بنویس که هر مورد یکی از اینهاست: یک ایراد "
-    "مشخص با شاهد (نقل کوتاه از پیش‌نویس، یا مسیر فایل که با ابزار دیدی)، یا چیزی که واقعاً چک کردی و درست بود. "
+    "`VERDICT: APPROVE` یا `VERDICT: REVISE` باشه. بعدش فهرست خط‌تیره‌ای بنویس که هر مورد یکی از اینهاست: «ایراد:» "
+    "یعنی یک ایراد مشخص با شاهد (نقل کوتاه از پیش‌نویس، یا مسیر فایل که با ابزار دیدی)، یا «چک‌شده:» یعنی چیزی که "
+    "واقعاً چک کردی و درست بود. هر مورد رو با یکی از همین دو برچسب شروع کن. "
     "APPROVE فقط وقتی که حداقل دو مورد چک‌شده‌ی مشخص بنویسی. اگه ابزار خوندن ریپو داری، ادعاهای پیش‌نویس درباره‌ی "
     "ریپو رو با read_file چک کن (حداکثر ۴ فایل کلیدی، مثل .env.example و config.py، و بعدش حتماً حکم بده) و چیزی "
     "که چک نکردی رو صریح «چک نشد» بنویس. تو نمی‌تونی کد اجرا کنی، پس درباره‌ی "
@@ -38,8 +39,10 @@ START = "⏳ دوئو شروع شد: کدنویس و منتقد، حداکثر {
 FAILED = "کدنویس جواب نداد: {reason}"
 NO_DRAFT = "زمان تموم شد، قبل از اینکه کدنویس نسخه‌ای بده."
 MAX_ITEM_CHARS = 4500
-MAX_DRAFT_OUT = 7000
-MAX_OPEN_ISSUES = 1400
+MAX_DRAFT_OUT = 9000
+MAX_OPEN_ISSUES = 3000
+CLIP_NOTE = "\n[... بقیه برای این مرحله بریده شد ...]"
+_ITEM = re.compile(r"(?m)^\s*(?:[-•*]|\d+[.)])\s+")
 
 
 @dataclass
@@ -59,6 +62,27 @@ def parse_verdict(text: str) -> Verdict:
     body = text[match.end():].strip() if match else text.strip()
     points = len(re.findall(r"(?m)^\s*(?:[-•*]|\d+[.)])\s+\S", body))
     return Verdict(match.group(1).upper() if match else "REVISE", bool(match), points, body)
+
+
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + CLIP_NOTE
+
+
+def open_issues(body: str, limit: int = MAX_OPEN_ISSUES) -> str:
+    """The critique's real problems only (items labelled «ایراد»), cut at item boundaries, never mid-sentence.
+    Falls back to every item, then to the raw text, when the critic did not use the labels."""
+    items = [piece.strip() for piece in _ITEM.split(body)[1:] if piece.strip()]
+    issues = [item for item in items if re.match(r"[*_\s]*ایراد", item)]
+    chosen = issues or items or [body.strip()]
+    out, used = [], 0
+    for index, item in enumerate(chosen):
+        line = "• " + item
+        if out and used + len(line) > limit:
+            out.append(f"(+{len(chosen) - index} مورد دیگه هم بود و اینجا جا نشد)")
+            break
+        out.append(line[:limit])
+        used += len(line) + 1
+    return "\n".join(out)
 
 
 class Duo:
@@ -87,7 +111,7 @@ class Duo:
                 stop = "time limit"
                 break
             prompt = goal if draft is None else REVISE_PROMPT.format(
-                goal=goal, draft=draft[:MAX_ITEM_CHARS], critique=critique[:MAX_ITEM_CHARS])
+                goal=goal, draft=clip(draft, MAX_ITEM_CHARS), critique=clip(critique, MAX_ITEM_CHARS))
             made = self.coder.run(chat_id, prompt)
             coder_runs.append(made)
             if not made.ok:
@@ -101,7 +125,7 @@ class Duo:
                 history.append(f"دور {number}: وقت تموم شد و این نسخه نقد نشد")
                 stop = "time limit"
                 break
-            review = self.critic.run(chat_id, REVIEW_PROMPT.format(goal=goal, draft=draft[:MAX_ITEM_CHARS]))
+            review = self.critic.run(chat_id, REVIEW_PROMPT.format(goal=goal, draft=clip(draft, MAX_ITEM_CHARS)))
             critic_runs.append(review)
             if not review.ok:
                 reason = review.text.split("\n\n—")[0][:200]
@@ -122,9 +146,9 @@ class Duo:
 
         if draft is None:  # the time limit hit before the coder produced anything
             return self._result(NO_DRAFT, "", False, coder_runs, critic_runs, history, stop or "time limit", False, False, "")
-        text = draft[:MAX_DRAFT_OUT]
+        text = draft[:MAX_DRAFT_OUT] + ("\n…[بقیه‌ی نسخه به‌خاطر طولانی بودن بریده شد]" if len(draft) > MAX_DRAFT_OUT else "")
         if not approved and critique:
-            text += "\n\nایرادهای باز مانده (از منتقد، حل‌نشده):\n" + critique[:MAX_OPEN_ISSUES]
+            text += "\n\nایرادهای باز مانده (از منتقد، حل‌نشده):\n" + open_issues(critique)
         return self._result(text, draft, True, coder_runs, critic_runs, history, stop, approved, weak, critique)
 
     def _result(self, text, answer, ok, coder_runs, critic_runs, history, stop, approved, weak, critique) -> AgentResult:
