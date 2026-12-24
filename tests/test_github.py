@@ -178,3 +178,12 @@ def test_chunk_size_can_be_made_smaller_for_the_duo():
         assert "chars 0-5000 of 12120" in out and "offset=5000" in out
     finally:
         stub.close()
+
+
+def test_file_paths_returns_every_file_with_its_size():
+    stub = api()
+    try:
+        assert reader(stub).file_paths() == [("README.md", 120), ("core/agent.py", 5000), ("core/chat.py", 4000),
+                                              ("tests/test_x.py", 300)]
+    finally:
+        stub.close()

@@ -156,3 +156,36 @@ def test_a_length_cut_answer_is_flagged_as_possibly_incomplete():
     assert result.ok and result.truncated and "ممکنه ناقص بریده شده باشه" in result.text
     agent2, *_ = make([dict(say("کامل"), finish_reason="stop")])
     assert not agent2.run(1, "هدف").truncated
+
+
+def test_agent_stops_gathering_before_a_request_would_exceed_the_token_budget():
+    big = (True, "x" * 3000)   # about 1000 estimated tokens each
+    tools = FakeTools({"read_file": big})
+    script = [ask(tool_call("read_file", {"path": f"f{i}"}, f"c{i}")) for i in range(2)] + [say("جواب نهایی")]
+    agent, llm, *_ = make(script, tools=tools, max_steps=6, max_output_tokens=300, max_request_tokens=2000)
+    result = agent.run(1, "هدف")
+    assert len(tools.calls) == 2 and "context budget" in result.text   # a third read would not have fit
+    assert result.ok and llm.calls[-1]["tools"] is None
+
+
+def test_the_first_request_is_never_skipped_even_when_the_goal_alone_is_large():
+    agent, llm, *_ = make([say("ok")], max_request_tokens=500)
+    result = agent.run(1, "ا" * 4000)
+    assert result.ok and len(llm.calls) == 1 and "context budget" not in result.text
+
+
+def test_final_call_shrinks_collected_results_to_fit_the_budget():
+    tools = FakeTools({"read_file": (True, "y" * 6000)})
+    script = [ask(tool_call("read_file", {"path": "a"}, "1"), tool_call("read_file", {"path": "b"}, "2")), say("ok")]
+    agent, llm, *_ = make(script, tools=tools, max_output_tokens=300, max_request_tokens=2000)
+    agent.run(1, "هدف")
+    final = llm.calls[-1]["messages"][1]["content"]
+    assert len(final) < 5000 and "shortened" in final      # 2 x 6000 chars would not have fit a 2000-token budget
+
+
+def test_tokens_are_summed_and_reported():
+    script = [dict(ask(tool_call("list_files", {}, "a")), tokens=1500, model="m"), dict(say("جواب"), tokens=900, model="m")]
+    agent, *_ = make(script)
+    result = agent.run(1, "هدف")
+    assert result.tokens == 2400 and "توکن مصرفی: 2400" in result.text
+    assert "توکن مصرفی" not in make([say("بدون شمارش")])[0].run(1, "هدف").text

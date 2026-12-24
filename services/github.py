@@ -97,11 +97,8 @@ class GitHubReader:
         except (urllib.error.URLError, TimeoutError) as exc:
             raise ToolError(f"could not reach GitHub ({type(exc).__name__})") from None
 
-    def list_files(self, repo, prefix="") -> str:
-        repo = self.resolve_repo(repo)
-        if prefix not in (None, "") and not isinstance(prefix, str):
-            raise ToolError("prefix must be a string")
-        prefix = (prefix or "").strip().lstrip("/")
+    def _tree(self, repo: str):
+        """(default branch, [(path, size)], truncated?) for one allowed repo."""
         _, _, raw = self._get(f"/repos/{repo}", "application/vnd.github+json", 200_000)
         try:
             branch = json.loads(raw)["default_branch"]
@@ -114,8 +111,19 @@ class GitHubReader:
             files = sorted((item["path"], item.get("size", 0)) for item in data["tree"] if item.get("type") == "blob")
         except (ValueError, KeyError, TypeError):
             raise ToolError("unreadable answer from GitHub") from None
-        everything = files
-        files = [(p, size) for p, size in files if p.startswith(prefix)]
+        return branch, files, bool(data.get("truncated"))
+
+    def file_paths(self, repo=None) -> list:
+        """[(path, size)] of every file in an allowed repo."""
+        return self._tree(self.resolve_repo(repo))[1]
+
+    def list_files(self, repo, prefix="") -> str:
+        repo = self.resolve_repo(repo)
+        if prefix not in (None, "") and not isinstance(prefix, str):
+            raise ToolError("prefix must be a string")
+        prefix = (prefix or "").strip().lstrip("/")
+        branch, everything, truncated = self._tree(repo)
+        files = [(p, size) for p, size in everything if p.startswith(prefix)]
         lines = [f"{p}  ({size} bytes)" for p, size in files[:MAX_LISTED]]
         header = f"{repo} @ {branch}: {len(files)} file(s)" + (f" under '{prefix}'" if prefix else "")
         if not prefix:  # one-line map of the top level, so structure questions need no extra reads
@@ -129,7 +137,7 @@ class GitHubReader:
         notes = []
         if len(files) > MAX_LISTED:
             notes.append(f"[only the first {MAX_LISTED} shown; use a prefix to narrow down]")
-        if data.get("truncated"):
+        if truncated:
             notes.append("[GitHub truncated the tree; the repo is very large]")
         return "\n".join([header, *lines, *notes])
 

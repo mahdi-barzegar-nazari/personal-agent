@@ -25,6 +25,13 @@ def _env_int(env: Mapping[str, str], name: str, default: int, low: int, high: in
     return value
 
 
+def _effort(raw: str) -> str:
+    value = raw.strip().lower()
+    if value == "off":
+        return ""
+    return value if value in ("low", "medium", "high") else "low"
+
+
 def parse_keys(*values) -> tuple:
     """Comma-separated key lists -> de-duplicated tuple; the order written is the rotation order."""
     keys = []
@@ -54,7 +61,9 @@ class Settings:
     github_repos: tuple = ()  # allow-list, "owner/name"
     agent_max_steps: int = 6
     critic_models: tuple = DEFAULT_CRITIC_MODELS
-    duo_max_rounds: int = 3
+    duo_max_rounds: int = 2
+    reasoning_effort: str = "low"   # sent to gpt-oss models only; "off" disables it
+    request_token_budget: int = 7000  # Groq's free tier allows 8,000 tokens per minute per model
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -74,7 +83,9 @@ class Settings:
             github_repos=parse_keys(env.get("GITHUB_REPOS")),
             agent_max_steps=_env_int(env, "AGENT_MAX_STEPS", 6, 1, 12),
             critic_models=parse_keys(env.get("CRITIC_MODEL")) or DEFAULT_CRITIC_MODELS,
-            duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 3, 1, 5),
+            duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 2, 1, 5),
+            reasoning_effort=_effort(env.get("REASONING_EFFORT", "")),
+            request_token_budget=_env_int(env, "REQUEST_TOKEN_BUDGET", 7000, 1000, 200000),
         )
 
     def problems(self) -> list:

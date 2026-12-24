@@ -33,8 +33,21 @@ class LLMError(Exception):
     pass
 
 
+class _Rejected(LLMError):
+    """The request itself was refused (bad model name, too large, ...): another key will not help."""
+
+    def __init__(self, code: int, detail: str):
+        super().__init__(f"request rejected, HTTP {code}: {detail}")
+        self.code, self.detail = code, detail
+
+
+_LIMIT_KIND = re.compile(r"\((TPM|TPD|RPM|RPD)\)")
+
+
 class GroqClient:
-    def __init__(self, keys, models, timeout: float = 20, deadline: float = 50, base_url: str = BASE_URL):
+    def __init__(self, keys, models, timeout: float = 20, deadline: float = 50, base_url: str = BASE_URL,
+                 reasoning_effort: str = "", max_wait: float = 8, sleep=time.sleep):
+        self.reasoning_effort, self.max_wait, self.sleep = reasoning_effort, max_wait, sleep
         self.keys = list(keys)
         self.models = [models] if isinstance(models, str) else list(models)
         self.timeout = timeout
@@ -61,19 +74,35 @@ class GroqClient:
                 problems.append(f"{model}: {exc}")
         raise LLMError(" | ".join(problems))
 
+    def _extra_params(self, model: str) -> dict:
+        # gpt-oss models always reason; a low effort leaves more of max_tokens for the actual answer.
+        if self.reasoning_effort and model.startswith("openai/gpt-oss"):
+            return {"reasoning_effort": self.reasoning_effort}
+        return {}
+
     def _chat_with_model(self, model, messages, max_tokens, tools, start, began) -> dict:
         offset = random.randrange(len(self.keys)) if start is None else start % len(self.keys)
         order = self.keys[offset:] + self.keys[:offset]
         body = {"model": model, "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.4}
         if tools:
             body["tools"], body["tool_choice"] = tools, "auto"
+        extra = self._extra_params(model)
+        try:
+            return self._run_keys(model, dict(body, **extra), order, bool(tools), began)
+        except _Rejected as exc:
+            if extra and exc.code == 400 and "reasoning" in exc.detail.lower():
+                return self._run_keys(model, body, order, bool(tools), began)  # that parameter was not accepted
+            raise
+
+    def _run_keys(self, model, body, order, expect_tools, began) -> dict:
         payload = json.dumps(body).encode()
         failures = []
         for key in order:
-            if failures and time.monotonic() - began > self.deadline:
+            elapsed = time.monotonic() - began
+            if failures and elapsed > self.deadline:
                 failures.append("deadline")
                 break
-            message, failure = self._attempt(key, payload, bool(tools))
+            message, failure = self._attempt(key, payload, expect_tools, allow_wait=elapsed < self.deadline / 2)
             if message is not None:
                 message["model"] = model
                 return message
@@ -83,7 +112,8 @@ class GroqClient:
     def _headers(self, key: str) -> dict:
         return {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": USER_AGENT}
 
-    def _attempt(self, key: str, payload: bytes, expect_tools: bool = False):
+    def _attempt(self, key: str, payload: bytes, expect_tools: bool = False, allow_wait: bool = False,
+                 _retried: bool = False):
         """Returns (message, None) on success, or (None, short failure label) so the next key can be tried."""
         request = urllib.request.Request(self.url, data=payload, method="POST", headers=self._headers(key))
         try:
@@ -91,11 +121,23 @@ class GroqClient:
                 body = json.loads(response.read())
         except urllib.error.HTTPError as exc:
             try:
-                detail = redact(exc.read(300).decode("utf-8", errors="replace").strip())
+                full = redact(exc.read(600).decode("utf-8", errors="replace").strip())
             except Exception:
-                detail = ""
-            if exc.code in (400, 404, 413, 422):  # the request itself was refused; another key will not help
-                raise LLMError(f"request rejected, HTTP {exc.code}: {detail}") from None
+                full = ""
+            if exc.code in (400, 404, 413, 422):
+                raise _Rejected(exc.code, full[:300]) from None
+            if exc.code == 429:
+                kind = _LIMIT_KIND.search(full)  # which limit: per minute (TPM/RPM) or per day (TPD/RPD)
+                kind = kind.group(1) if kind else ""
+                try:
+                    wait = float(exc.headers.get("retry-after"))
+                except (TypeError, ValueError, AttributeError):
+                    wait = None
+                if (allow_wait and not _retried and kind not in ("TPD", "RPD") and wait is not None
+                        and 0 < wait <= self.max_wait):
+                    self.sleep(wait)  # a per-minute limit usually clears within seconds
+                    return self._attempt(key, payload, expect_tools, allow_wait, _retried=True)
+                return None, "HTTP 429" + (f" {kind}" if kind else "")
             return None, f"HTTP {exc.code}"
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             return None, type(exc).__name__
@@ -113,7 +155,10 @@ class GroqClient:
         except (KeyError, IndexError, TypeError, AttributeError):
             return None, "unexpected answer"
         if text or calls:
-            return {"content": text, "tool_calls": calls, "finish_reason": choice.get("finish_reason")}, None
+            usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+            tokens = usage.get("total_tokens")
+            return {"content": text, "tool_calls": calls, "finish_reason": choice.get("finish_reason"),
+                    "tokens": tokens if isinstance(tokens, int) else 0}, None
         # Reasoning models spend part of max_tokens on thinking; an empty answer usually means it ran out.
         return None, "empty reply (ran out of tokens)" if choice.get("finish_reason") == "length" else "empty reply"
 

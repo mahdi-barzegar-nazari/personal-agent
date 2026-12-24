@@ -45,7 +45,7 @@ def test_approval_in_round_one_stops_and_report_names_models_and_tools():
     out = duo.run(1, "هدف")
     assert out.ok and out.answer == "پیش‌نویس اول" and out.text.startswith("پیش‌نویس اول")
     assert "1 نوبت کدنویس، 1 نوبت منتقد" in out.text and "کدنویس: big (1 از 2 ابزار موفق)" in out.text
-    assert "منتقد: qwen (1 از 1 ابزار موفق)" in out.text and "منتقد تأیید کرد" in out.text and "ایرادهای باز مانده" not in out.text
+    assert "منتقد: qwen" in out.text and "منتقد تأیید کرد" in out.text and "ایرادهای باز مانده" not in out.text
     assert "نمی‌تونم کد رو اجرا کنم" in out.text and any("شروع شد" in n for n in notices)
 
 
@@ -131,10 +131,15 @@ def test_truncated_coder_draft_is_flagged():
     assert "ممکنه ناقص بریده شده باشه" in duo.run(1, "هدف").text
 
 
-def test_prompts_point_to_real_files_for_names_and_commands():
-    from core.duo import CODER_PROMPT, CRITIC_PROMPT
-    assert ".env.example" in CODER_PROMPT and "کامل تمومش کن" in CODER_PROMPT and "نساز" not in CODER_PROMPT
-    assert "حداکثر ۴ فایل" in CRITIC_PROMPT and "حکم بده" in CRITIC_PROMPT and "ایراد:" in CRITIC_PROMPT and "چک‌شده:" in CRITIC_PROMPT
+def test_prompts_for_the_three_roles():
+    from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT
+    assert ".env.example" in CODER_PROMPT and "کامل تمومش کن" in CODER_PROMPT and "تغییرها:" not in CODER_PROMPT
+    assert "تغییرها:" in REVISER_PROMPT and "شواهد" in REVISER_PROMPT and "ابزاری نداری" in REVISER_PROMPT
+    assert "ابزاری نداری" in CRITIC_PROMPT and "شاهدی نبود" in CRITIC_PROMPT and "حداقل دو مورد «چک‌شده:»" in CRITIC_PROMPT
+    assert "ایراد:" in CRITIC_PROMPT and "VERDICT: APPROVE" in CRITIC_PROMPT
+    for prompt in (CODER_PROMPT, REVISER_PROMPT, CRITIC_PROMPT):
+        assert "نساز" not in prompt  # a negative rule once leaked into an answer as its first word
+
 
 
 def test_open_issues_keeps_only_real_problems_and_whole_items():
@@ -172,3 +177,39 @@ def test_long_draft_in_the_output_is_cut_with_a_note():
     duo, _ = make([result("پ" * 12000)], [result(APPROVE)])
     out = duo.run(1, "هدف")
     assert "بقیه‌ی نسخه به‌خاطر طولانی بودن بریده شد" in out.text and len(out.answer) <= 9000
+
+
+class FakeEvidence:
+    def __init__(self, text="فهرست و فایل‌ها", labels=("config.py", ".env.example"), error=""):
+        self.result, self.drafts = (text, list(labels), error), []
+
+    def build(self, draft):
+        from core.evidence import Evidence
+        self.drafts.append(draft)
+        text, labels, error = self.result
+        return Evidence(text=text, labels=labels, error=error)
+
+
+def test_evidence_is_given_to_the_critic_and_then_to_the_reviser():
+    revise = result("VERDICT: REVISE\n- ایراد: نسخه‌ی پایتون غلطه\n- چک‌شده: متغیرها")
+    coder, reviser, critic = FakeAgent([result("نسخه ۱")]), FakeAgent([result("نسخه ۲")]), FakeAgent([revise, result(APPROVE)])
+    duo = Duo(coder, critic, reviser=reviser, evidence=FakeEvidence(), max_rounds=3)
+    out = duo.run(1, "هدف")
+    assert "فهرست و فایل‌ها" in critic.prompts[0] and "نسخه ۱" in critic.prompts[0]
+    assert len(coder.prompts) == 1 and len(reviser.prompts) == 1          # revisions use the tool-free reviser
+    assert "فهرست و فایل‌ها" in reviser.prompts[0] and "نسخه‌ی پایتون غلطه" in reviser.prompts[0]
+    assert "شواهد دور 1 (جمع‌شده توسط کد): config.py، .env.example" in out.text and out.answer == "نسخه ۲"
+
+
+def test_evidence_failure_is_reported_and_the_critic_still_runs_without_it():
+    from core.duo import NO_EVIDENCE
+    critic = FakeAgent([result(APPROVE)])
+    duo = Duo(FakeAgent([result("نسخه")]), critic, evidence=FakeEvidence(error="ToolError: boom"), max_rounds=1)
+    out = duo.run(1, "هدف")
+    assert NO_EVIDENCE in critic.prompts[0] and "جمع‌آوری نشد (ToolError: boom)" in out.text
+
+
+def test_report_adds_up_tokens_per_role():
+    duo, _ = make([AgentResult(text="a", answer="نسخه", ok=True, tokens=3000)],
+                  [AgentResult(text="b", answer=APPROVE, ok=True, tokens=1200)])
+    assert "توکن مصرفی (طبق گزارش Groq): کدنویس 3000، منتقد 1200، جمع 4200" in duo.run(1, "هدف").text

@@ -51,11 +51,13 @@ class AgentResult:
     steps: int = 0
     stop: str = ""  # which limit stopped the run, if any
     truncated: bool = False  # the final answer hit the token limit and may be cut off
+    tokens: int = 0  # total tokens the provider reported for this run
 
 
 class Agent:
     def __init__(self, llm, tools, *, max_steps: int, max_output_tokens: int, max_tool_chars: int = 40_000,
-                 deadline: float = 90, notify=None, system_prompt: str = None):
+                 deadline: float = 90, notify=None, system_prompt: str = None, max_request_tokens: int = 7000):
+        self.max_request_tokens = max_request_tokens
         self.llm, self.tools = llm, tools
         self.system_prompt = system_prompt or SYSTEM_PROMPT
         self.max_steps, self.max_output_tokens = max_steps, max_output_tokens
@@ -82,6 +84,8 @@ class Agent:
                 run.stop = "time limit"
             elif tool_chars >= self.max_tool_chars:
                 run.stop = "tool output limit"
+            elif run.events and self._estimate(messages) + self.max_output_tokens > self.max_request_tokens:
+                run.stop = "context budget"  # the next request would be refused as too large for the tier
             if run.stop:
                 break
             run.steps += 1
@@ -124,15 +128,31 @@ class Agent:
             answer, run.truncated = final["content"], final.get("finish_reason") == "length"
         return self._finish(answer or NO_ANSWER, answer or "", bool(answer), run)
 
+    @staticmethod
+    def _estimate(messages) -> int:
+        """A deliberately rough size guess in tokens (about 3 characters per token for mixed Persian/English/code)."""
+        chars = sum(len(m.get("content") or "") + sum(len(c["function"]["arguments"]) for c in m.get("tool_calls") or [])
+                    for m in messages)
+        return chars // 3 + 100
+
+    def _data_limit(self, goal: str, gathered: list, nudge: str):
+        """Per-result character limit so that the final request fits the token budget, or None if it already fits."""
+        room = (self.max_request_tokens - self.max_output_tokens) * 3 - len(self.system_prompt) - len(goal) - len(nudge) - 300
+        room = max(room, 1500)
+        total = sum(len(t) for t in gathered)
+        return None if total <= room else max(500, room // max(1, len(gathered)))
+
     def _final_call(self, goal: str, gathered: list, nudge: str):
         """The last call carries no tool structure at all: the collected results go in as plain text. (A model that has
         seen tool calls in the history may try to call a tool again, and the API refuses that when no tools are
         offered.) One try; if refused (typically too large for a free tier), one more with shortened results."""
+        limit = self._data_limit(goal, gathered, nudge)
         try:
-            return self.llm.chat_message(self._flat(goal, gathered, nudge, None), self.max_output_tokens)
+            return self.llm.chat_message(self._flat(goal, gathered, nudge, limit), self.max_output_tokens)
         except Exception as exc:
             log.error("Final call failed, retrying with shortened results (%s: %s)", type(exc).__name__, exc)
-            return self.llm.chat_message(self._flat(goal, gathered, nudge, SHRUNK_TOOL_CHARS), self.max_output_tokens)
+            retry_limit = min(limit or SHRUNK_TOOL_CHARS, SHRUNK_TOOL_CHARS)
+            return self.llm.chat_message(self._flat(goal, gathered, nudge, retry_limit), self.max_output_tokens)
 
     def _flat(self, goal, gathered, nudge, limit):
         parts = [text if not limit or len(text) <= limit else text[:limit] + "\n[shortened to fit the model's size limit]"
@@ -155,7 +175,8 @@ class Agent:
         if len(body) > MAX_BODY_CHARS:
             body = body[:MAX_BODY_CHARS] + CUT_NOTE
         return AgentResult(text=body + self._report(run), answer=answer[:MAX_ANSWER_CHARS], ok=ok, events=list(run.events),
-                           models=list(run.models), steps=run.steps, stop=run.stop, truncated=run.truncated)
+                           models=list(run.models), steps=run.steps, stop=run.stop, truncated=run.truncated,
+                           tokens=run.tokens)
 
     @staticmethod
     def _report(run) -> str:
@@ -165,7 +186,7 @@ class Agent:
         lines = ["", "", "—", f"گزارش اجرا (ساخته‌شده توسط کد، نه مدل): {run.steps} مرحله مدل{extra}، "
                               f"{len(done)} از {len(run.events)} ابزار موفق."]
         if run.models:
-            lines.append("مدل: " + "، ".join(run.models))
+            lines.append("مدل: " + "، ".join(run.models) + (f" | توکن مصرفی: {run.tokens}" if run.tokens else ""))
         if done:
             shown = "، ".join(done[:6]) + (f" و {len(done) - 6} مورد دیگه" if len(done) > 6 else "")
             lines.append(f"اجرا شد: {shown}")
@@ -192,9 +213,10 @@ class _Run:
     def __init__(self):
         self.events, self.models, self.notes = [], [], []   # events: (ok, label)
         self.steps, self.stop, self.final_call = 0, "", False
-        self.repo_total, self.truncated = None, False
+        self.repo_total, self.truncated, self.tokens = None, False, 0
 
     def note_model(self, message):
         name = message.get("model")
         if name and name not in self.models:
             self.models.append(name)
+        self.tokens += message.get("tokens") or 0

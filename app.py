@@ -16,7 +16,8 @@ from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
 from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
-from core.duo import CODER_PROMPT, CRITIC_PROMPT, Duo  # noqa: E402
+from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT, Duo  # noqa: E402
+from core.evidence import EvidenceBuilder  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from services import telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
@@ -37,7 +38,7 @@ def _build_deps():
     if problems:
         return None, problems
     rest = RestClient(settings.supabase_url, settings.supabase_key)
-    llm = GroqClient(settings.groq_keys, settings.groq_models)
+    llm = GroqClient(settings.groq_keys, settings.groq_models, reasoning_effort=settings.reasoning_effort)
     store = SupabaseStore(settings.supabase_url, settings.supabase_key)
     memory, usage = Memory(rest), Usage(rest)
     reader = GitHubReader(settings.github_token, settings.github_repos) if settings.agent_enabled else None
@@ -46,17 +47,24 @@ def _build_deps():
         agent = Agent(
             llm, RepoTools(reader),
             max_steps=settings.agent_max_steps, max_output_tokens=settings.max_output_tokens,
+            max_request_tokens=settings.request_token_budget,
             notify=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
         )
-    critic_llm = GroqClient(settings.groq_keys, settings.critic_models)
+    critic_llm = GroqClient(settings.groq_keys, settings.critic_models, reasoning_effort=settings.reasoning_effort)
     notify = lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text)  # noqa: E731
-    # Free tiers limit tokens per request, so the duo reads smaller chunks and stops gathering earlier than /agent.
-    duo_tools = RepoTools(GitHubReader(settings.github_token, settings.github_repos, chunk_chars=5000)) if reader else NoTools()
+    # Free tiers limit tokens per minute and per day, so the duo is built to need few model calls: only the coder may
+    # explore the repo; the critic gets evidence gathered by code and answers in ONE call; the reviser needs no tools.
+    budget = settings.request_token_budget
+    duo_reader = GitHubReader(settings.github_token, settings.github_repos, chunk_chars=2500) if reader else None
     duo = Duo(
-        Agent(llm, duo_tools, max_steps=min(4, settings.agent_max_steps), max_output_tokens=settings.max_output_tokens * 2,
-              max_tool_chars=14_000, deadline=70, system_prompt=CODER_PROMPT),
-        Agent(critic_llm, duo_tools, max_steps=3, max_output_tokens=int(settings.max_output_tokens * 1.5),
-              max_tool_chars=10_000, deadline=50, system_prompt=CRITIC_PROMPT),
+        Agent(llm, RepoTools(duo_reader) if duo_reader else NoTools(), max_steps=min(4, settings.agent_max_steps),
+              max_output_tokens=settings.max_output_tokens * 2, max_tool_chars=12_000, deadline=70,
+              system_prompt=CODER_PROMPT, max_request_tokens=budget),
+        Agent(critic_llm, NoTools(), max_steps=1, max_output_tokens=int(settings.max_output_tokens * 1.5), deadline=50,
+              system_prompt=CRITIC_PROMPT, max_request_tokens=budget),
+        reviser=Agent(llm, NoTools(), max_steps=1, max_output_tokens=settings.max_output_tokens * 2, deadline=60,
+                      system_prompt=REVISER_PROMPT, max_request_tokens=budget),
+        evidence=EvidenceBuilder(duo_reader, settings.github_repos[0]) if duo_reader else None,
         max_rounds=settings.duo_max_rounds, notify=notify,
     )
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,

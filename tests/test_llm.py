@@ -261,3 +261,108 @@ def test_thinking_blocks_are_removed_from_reasoning_model_answers():
         assert "ran out of tokens" in str(exc.value)
     finally:
         stub.close()
+
+
+def test_token_usage_is_reported_with_the_answer():
+    reply = {"choices": [{"message": {"content": "ok"}}], "usage": {"total_tokens": 1234}}
+    stub = StubServer(lambda m, p, h, b: (200, json.dumps(reply).encode()))
+    try:
+        assert _client(stub).chat_message(MSGS, 50, start=0)["tokens"] == 1234
+    finally:
+        stub.close()
+    no_usage = StubServer(lambda m, p, h, b: (200, OK))
+    try:
+        assert _client(no_usage).chat_message(MSGS, 50, start=0)["tokens"] == 0
+    finally:
+        no_usage.close()
+
+
+def test_daily_limit_is_named_and_never_waited_for():
+    body = b'{"error":{"message":"Rate limit reached ... on tokens per day (TPD): Limit 200000, Used 199990"}}'
+    slept = []
+    stub = StubServer(lambda m, p, h, b: (429, body, "application/json", {"Retry-After": "3"}))
+    try:
+        client = GroqClient(("k1", "k2"), "m", base_url=stub.url + "/openai/v1", sleep=slept.append)
+        with pytest.raises(LLMError) as exc:
+            client.chat(MSGS, 50, start=0)
+        assert "HTTP 429 TPD, HTTP 429 TPD" in str(exc.value) and slept == []
+    finally:
+        stub.close()
+
+
+def test_a_per_minute_limit_waits_the_retry_after_once_and_then_succeeds():
+    calls, slept = [], []
+
+    def responder(m, p, h, b):
+        calls.append(1)
+        if len(calls) == 1:
+            return 429, b'{"error":{"message":"... on tokens per minute (TPM): Limit 8000"}}', "application/json", {"Retry-After": "2"}
+        return 200, OK
+    stub = StubServer(responder)
+    try:
+        client = GroqClient(("k1",), "m", base_url=stub.url + "/openai/v1", sleep=slept.append)
+        assert client.chat(MSGS, 50, start=0) == "سلام" and slept == [2.0] and len(calls) == 2
+    finally:
+        stub.close()
+
+
+def test_long_waits_and_repeated_limits_are_not_waited_for():
+    slept = []
+    stub = StubServer(lambda m, p, h, b: (429, b'{"error":{"message":"(TPM)"}}', "application/json", {"Retry-After": "60"}))
+    try:
+        client = GroqClient(("k1",), "m", base_url=stub.url + "/openai/v1", sleep=slept.append)
+        with pytest.raises(LLMError) as exc:
+            client.chat(MSGS, 50, start=0)
+        assert slept == [] and "HTTP 429 TPM" in str(exc.value)
+    finally:
+        stub.close()
+    slept.clear()
+    stub = StubServer(lambda m, p, h, b: (429, b'{"error":{"message":"(TPM)"}}', "application/json", {"Retry-After": "1"}))
+    try:
+        client = GroqClient(("k1",), "m", base_url=stub.url + "/openai/v1", sleep=slept.append)
+        with pytest.raises(LLMError):
+            client.chat(MSGS, 50, start=0)
+        assert slept == [1.0] and len(stub.requests) == 2   # waited once, retried once, then gave up
+    finally:
+        stub.close()
+
+
+def test_reasoning_effort_is_sent_to_gpt_oss_only_and_dropped_if_the_api_refuses_it():
+    stub = StubServer(lambda m, p, h, b: (200, OK))
+    try:
+        client = GroqClient(("k",), ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"], base_url=stub.url + "/openai/v1",
+                            reasoning_effort="low")
+        client.chat(MSGS, 50, start=0)
+        assert json.loads(stub.requests[0][3])["reasoning_effort"] == "low"
+        qwen = GroqClient(("k",), "qwen/qwen3.8-27b", base_url=stub.url + "/openai/v1", reasoning_effort="low")
+        qwen.chat(MSGS, 50, start=0)
+        assert "reasoning_effort" not in json.loads(stub.requests[1][3])
+        assert "reasoning_effort" not in json.loads(_plain_request(stub))
+    finally:
+        stub.close()
+
+    def refuses(m, p, h, b):
+        if "reasoning_effort" in json.loads(b):
+            return 400, b'{"error":{"message":"reasoning_effort is not supported"}}'
+        return 200, OK
+    stub = StubServer(refuses)
+    try:
+        client = GroqClient(("k",), "openai/gpt-oss-120b", base_url=stub.url + "/openai/v1", reasoning_effort="low")
+        assert client.chat(MSGS, 50, start=0) == "سلام"
+        assert [("reasoning_effort" in json.loads(r[3])) for r in stub.requests] == [True, False]
+    finally:
+        stub.close()
+    other = StubServer(lambda m, p, h, b: (400, b'{"error":{"message":"something else"}}'))
+    try:
+        client = GroqClient(("k",), "openai/gpt-oss-120b", base_url=other.url + "/openai/v1", reasoning_effort="low")
+        with pytest.raises(LLMError):
+            client.chat(MSGS, 50, start=0)
+        assert len(other.requests) == 1   # not retried: the refusal had nothing to do with reasoning
+    finally:
+        other.close()
+
+
+def _plain_request(stub):
+    plain = GroqClient(("k",), "openai/gpt-oss-120b", base_url=stub.url + "/openai/v1")  # no reasoning_effort configured
+    plain.chat(MSGS, 50, start=0)
+    return stub.requests[-1][3]

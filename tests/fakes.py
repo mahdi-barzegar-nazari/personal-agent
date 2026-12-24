@@ -72,8 +72,10 @@ class StubServer:
                 result = responder(self.command, self.path, dict(self.headers), body)
                 status, payload = result[0], result[1]
                 self.send_response(status)
-                if len(result) > 2:
+                if len(result) > 2 and result[2]:
                     self.send_header("Content-Type", result[2])
+                for name, value in (result[3].items() if len(result) > 3 else ()):
+                    self.send_header(name, value)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)

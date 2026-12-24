@@ -1,0 +1,101 @@
+"""Evidence gathering against a stub GitHub; no model is involved anywhere in this file."""
+import json
+
+from core.evidence import EvidenceBuilder
+from services.github import GitHubReader
+from tests.fakes import StubServer
+
+FILES = {
+    ".env.example": "TELEGRAM_BOT_TOKEN=\nSUPABASE_SECRET_KEY=\n",
+    "config.py": "def problems(): ...\n" * 40,
+    "app.py": "def app(environ, start_response): ...\n",
+    "core/chat.py": "class Responder: ...\n",
+    "docs/guide.md": "guide\n",
+    "logo.png": "binary-ish",
+    "deploy/.env": "SECRET=1\n",
+    "big.txt": "x" * 100,
+}
+SIZES = {"big.txt": 500_000}
+
+
+def stub():
+    tree = {"tree": [{"path": p, "type": "blob", "size": SIZES.get(p, len(c))} for p, c in FILES.items()]}
+
+    def responder(method, path, headers, body):
+        if path == "/repos/me/proj":
+            return 200, b'{"default_branch":"main"}'
+        if path.startswith("/repos/me/proj/git/trees/"):
+            return 200, json.dumps(tree).encode()
+        if path.startswith("/repos/me/proj/contents/"):
+            name = path[len("/repos/me/proj/contents/"):].replace("%2F", "/")
+            if name in FILES:
+                return 200, FILES[name].encode(), "text/plain"
+        return 404, b"{}"
+    return StubServer(responder)
+
+
+def builder(server, **kw):
+    reader = GitHubReader("t", ("me/proj",), base=server.url, chunk_chars=2500)
+    return EvidenceBuilder(reader, "me/proj", **kw)
+
+
+def test_files_mentioned_in_the_draft_come_first_then_the_usual_suspects():
+    server = stub()
+    try:
+        ev = builder(server).build("Set SUPABASE_URL as in `.env.example`; the entry is core/chat.py and docs/guide.md.")
+        assert ev.error == "" and ev.labels[:3] == [".env.example", "core/chat.py", "docs/guide.md"]
+        assert "config.py" in ev.labels and len(ev.labels) <= 4
+        assert "فهرست فایل‌های ریپو (8 فایل)" in ev.text and "[file: .env.example]" in ev.text
+        assert "SUPABASE_SECRET_KEY" in ev.text
+    finally:
+        server.close()
+
+
+def test_a_bare_file_name_is_resolved_when_it_is_unique():
+    server = stub()
+    try:
+        ev = builder(server).build("see chat.py for details")
+        assert "core/chat.py" in ev.labels
+    finally:
+        server.close()
+
+
+def test_secrets_binaries_and_huge_files_are_never_read():
+    server = stub()
+    try:
+        ev = builder(server).build("look at deploy/.env and logo.png and big.txt")
+        assert not {"deploy/.env", "logo.png", "big.txt"} & set(ev.labels)
+        assert "SECRET=1" not in ev.text
+        paths = [r[1] for r in server.requests]
+        assert not any("deploy" in p or "logo" in p or "big.txt" in p for p in paths if "/contents/" in p)
+    finally:
+        server.close()
+
+
+def test_sizes_are_bounded():
+    server = stub()
+    try:
+        ev = builder(server, per_file=300, max_chars=700, max_files=3, max_paths=3).build("config.py")
+        assert "(+5 more)" in ev.text
+        assert ev.text.count("[file: ") <= 3 and "ادامه‌ی فایل" in ev.text
+        assert len(ev.text) < 1800
+    finally:
+        server.close()
+
+
+def test_failure_is_reported_not_raised():
+    dead = StubServer(lambda m, p, h, b: (401, b"{}"))
+    try:
+        ev = builder(dead).build("x")
+        assert ev.text == "" and "ToolError" in ev.error and "401" in ev.error
+    finally:
+        dead.close()
+
+
+def test_dotfiles_and_relative_prefixes_in_the_draft_are_recognised():
+    server = stub()
+    try:
+        ev = builder(server).build("Copy ./config.py and `.env.example` then run /core/chat.py.")
+        assert ev.labels[:3] == ["config.py", ".env.example", "core/chat.py"]
+    finally:
+        server.close()
