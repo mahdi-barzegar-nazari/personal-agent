@@ -15,6 +15,37 @@ PRIORITY = (".env.example", "config.py", "app.py", "pyproject.toml", "requiremen
 SKIP_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".lock", ".svg", ".woff", ".woff2")
 _PATH = re.compile(r"\.?[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,8}")  # a leading dot is allowed: .env.example
 CUT = "\n[... ادامه‌ی فایل برای کم کردن حجم نیومد ...]"
+# Only tokens with these extensions are treated as file names (so "vercel.app" or "e.g" are not).
+FILE_EXTENSIONS = ("py", "txt", "toml", "json", "yaml", "yml", "md", "sql", "sh", "js", "ts", "cfg", "ini", "example", "lock")
+NAME_SOURCES = (".env.example", "config.py")  # where setting names are defined
+_ENV_NAME = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+_MORE = re.compile(r"call again with offset=(\d+)")
+
+
+def _clean_token(token: str) -> str:
+    return token[2:] if token.startswith("./") else token.lstrip("/")
+
+
+def missing_files(draft: str, paths) -> list:
+    """File names the draft mentions that exist nowhere in the repo (a .env the user creates is fine)."""
+    names = {posixpath.basename(p) for p in paths}
+    found = []
+    for token in _PATH.findall(draft or ""):
+        token = _clean_token(token)
+        base = posixpath.basename(token)
+        if "." not in base or base.rsplit(".", 1)[1].lower() not in FILE_EXTENSIONS or base == ".env":
+            continue
+        if token not in paths and base not in names and token not in found:
+            found.append(token)
+    return found
+
+
+def unknown_names(draft: str, sources: str) -> list:
+    """SETTING_LIKE names in the draft that the repo's own config files never mention."""
+    known = set(_ENV_NAME.findall(sources))
+    if not known:
+        return []  # no config files to compare with: better to say nothing than to guess
+    return list(dict.fromkeys(n for n in _ENV_NAME.findall(draft or "") if n not in known))
 
 
 @dataclass
@@ -22,6 +53,8 @@ class Evidence:
     text: str = ""
     labels: list = field(default_factory=list)  # files whose content was included
     error: str = ""                             # why gathering failed, if it did
+    missing_files: list = field(default_factory=list)
+    unknown_names: list = field(default_factory=list)
 
 
 class EvidenceBuilder:
@@ -29,6 +62,21 @@ class EvidenceBuilder:
         self.reader, self.repo = reader, repo
         self.max_files, self.per_file, self.max_chars = max_files, per_file, max_chars
         self.max_paths, self.max_size = max_paths, max_size
+
+    def _read_all(self, path: str) -> str:
+        """The whole file (a few chunks at most), for the name check; the prompt only gets a shortened part."""
+        text, offset = "", 0
+        for _ in range(8):
+            try:
+                body, _, footer = self.reader.read_file(self.repo, path, offset).rpartition("\n")
+            except ToolError:
+                break
+            text += body
+            more = _MORE.search(footer)
+            if not more:
+                break
+            offset = int(more.group(1))
+        return text
 
     def build(self, draft: str) -> Evidence:
         try:
@@ -49,7 +97,7 @@ class EvidenceBuilder:
                 picks.append(path)
 
         for token in _PATH.findall(draft or ""):
-            token = token[2:] if token.startswith("./") else token.lstrip("/")
+            token = _clean_token(token)
             if token in sizes:
                 add(token)
             elif "/" not in token and len(by_name.get(token, [])) == 1:
@@ -75,4 +123,6 @@ class EvidenceBuilder:
         if len(paths) > self.max_paths:
             listing += f"\n(+{len(paths) - self.max_paths} more)"
         block = f"فهرست فایل‌های ریپو ({len(paths)} فایل):\n{listing}\n\nمحتوای فایل‌های مرتبط:\n" + "\n\n".join(parts)
-        return Evidence(text=block, labels=labels)
+        sources = "\n".join(self._read_all(name) for name in NAME_SOURCES if name in sizes)
+        return Evidence(text=block, labels=labels, missing_files=missing_files(draft, set(paths)),
+                        unknown_names=unknown_names(draft, sources))

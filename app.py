@@ -58,11 +58,11 @@ def _build_deps():
     duo_reader = GitHubReader(settings.github_token, settings.github_repos, chunk_chars=2500) if reader else None
     duo = Duo(
         Agent(llm, RepoTools(duo_reader) if duo_reader else NoTools(), max_steps=min(4, settings.agent_max_steps),
-              max_output_tokens=settings.max_output_tokens * 2, max_tool_chars=12_000, deadline=70,
+              max_output_tokens=int(settings.max_output_tokens * 2.5), max_tool_chars=12_000, deadline=70,
               system_prompt=CODER_PROMPT, max_request_tokens=budget),
         Agent(critic_llm, NoTools(), max_steps=1, max_output_tokens=int(settings.max_output_tokens * 1.5), deadline=50,
               system_prompt=CRITIC_PROMPT, max_request_tokens=budget),
-        reviser=Agent(llm, NoTools(), max_steps=1, max_output_tokens=settings.max_output_tokens * 2, deadline=60,
+        reviser=Agent(llm, NoTools(), max_steps=1, max_output_tokens=int(settings.max_output_tokens * 2.5), deadline=60,
                       system_prompt=REVISER_PROMPT, max_request_tokens=budget),
         evidence=EvidenceBuilder(duo_reader, settings.github_repos[0]) if duo_reader else None,
         max_rounds=settings.duo_max_rounds, notify=notify,

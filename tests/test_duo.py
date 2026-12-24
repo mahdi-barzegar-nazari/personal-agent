@@ -180,14 +180,15 @@ def test_long_draft_in_the_output_is_cut_with_a_note():
 
 
 class FakeEvidence:
-    def __init__(self, text="فهرست و فایل‌ها", labels=("config.py", ".env.example"), error=""):
+    def __init__(self, text="فهرست و فایل‌ها", labels=("config.py", ".env.example"), error="", missing=(), unknown=()):
         self.result, self.drafts = (text, list(labels), error), []
+        self.missing, self.unknown = list(missing), list(unknown)
 
     def build(self, draft):
         from core.evidence import Evidence
         self.drafts.append(draft)
         text, labels, error = self.result
-        return Evidence(text=text, labels=labels, error=error)
+        return Evidence(text=text, labels=labels, error=error, missing_files=self.missing, unknown_names=self.unknown)
 
 
 def test_evidence_is_given_to_the_critic_and_then_to_the_reviser():
@@ -213,3 +214,29 @@ def test_report_adds_up_tokens_per_role():
     duo, _ = make([AgentResult(text="a", answer="نسخه", ok=True, tokens=3000)],
                   [AgentResult(text="b", answer=APPROVE, ok=True, tokens=1200)])
     assert "توکن مصرفی (طبق گزارش Groq): کدنویس 3000، منتقد 1200، جمع 4200" in duo.run(1, "هدف").text
+
+
+def test_items_without_bullets_are_counted_and_listed():
+    from core.duo import open_issues
+    body = "VERDICT: REVISE\nایراد: فایل requirements.txt نیست.\nایراد: GROQ_MODELS اشتباهه.\nچک‌شده: نام SQL درسته.\n**چک شده:** ایمپورت‌ها"
+    verdict = parse_verdict(body)
+    assert verdict.points == 4
+    listed = open_issues(verdict.body)
+    assert listed.count("•") == 2 and "requirements.txt" in listed and "چک‌شده" not in listed
+    assert parse_verdict("VERDICT: APPROVE\nچک‌شده: الف\nچک‌شده: ب").weak_approval is False
+
+
+def test_code_checks_reach_both_roles_and_the_report():
+    revise = result("VERDICT: REVISE\n- ایراد: یک چیز")
+    critic, reviser = FakeAgent([revise, result(APPROVE)]), FakeAgent([result("نسخه ۲")])
+    evidence = FakeEvidence(missing=["requirements.txt"], unknown=["GROQ_MODELS"])
+    out = Duo(FakeAgent([result("نسخه ۱")]), critic, reviser=reviser, evidence=evidence, max_rounds=2).run(1, "هدف")
+    for prompt in (critic.prompts[0], reviser.prompts[0]):
+        assert "requirements.txt" in prompt and "GROQ_MODELS" in prompt and "بررسی خودکار کد" in prompt
+    assert "با وجود تأیید منتقد" in out.text and "requirements.txt" in out.text and "GROQ_MODELS" in out.text
+
+
+def test_clean_code_check_is_stated_with_its_limits():
+    duo = Duo(FakeAgent([result("نسخه")]), FakeAgent([result(APPROVE)]), evidence=FakeEvidence(), max_rounds=1)
+    out = duo.run(1, "هدف")
+    assert "✅ بررسی خودکار کد" in out.text and "درستی جمله‌ها چک نشد" in out.text

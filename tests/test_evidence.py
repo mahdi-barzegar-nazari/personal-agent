@@ -99,3 +99,29 @@ def test_dotfiles_and_relative_prefixes_in_the_draft_are_recognised():
         assert ev.labels[:3] == ["config.py", ".env.example", "core/chat.py"]
     finally:
         server.close()
+
+
+def test_missing_files_are_detected_without_false_alarms():
+    from core.evidence import missing_files
+    paths = {"README.md", "app.py", "sql/001.sql", ".env.example", "core/chat.py"}
+    draft = ("pip install -r requirements.txt; cp .env.example .env; edit chat.py and sql/001.sql. "
+             "Deploy to YOUR-PROJECT.vercel.app, e.g. clone https://github.com/me/personal-agent.git and add LICENSE.md")
+    assert missing_files(draft, paths) == ["requirements.txt", "LICENSE.md"]
+
+
+def test_unknown_setting_names_are_detected_only_when_there_is_something_to_compare():
+    from core.evidence import unknown_names
+    sources = "GROQ_MODEL=\nDAILY_WARN=400\nDEFAULT_MODELS = ()"
+    assert unknown_names("Set GROQ_MODELS, GROQ_MODEL and DAILY_WARN. MIT. VERDICT.", sources) == ["GROQ_MODELS"]
+    assert unknown_names("Set ANY_THING", "") == []
+
+
+def test_names_defined_far_down_a_long_config_file_are_still_known():
+    FILES["config.py"] = "# filler line\n" * 600 + "LATE_SETTING = 1\n"   # about 8,400 chars, several chunks
+    server = stub()
+    try:
+        ev = builder(server).build("Use LATE_SETTING and FAKE_SETTING, see missing_file.py")
+        assert ev.unknown_names == ["FAKE_SETTING"] and ev.missing_files == ["missing_file.py"]
+    finally:
+        FILES["config.py"] = "def problems(): ...\n" * 40
+        server.close()
