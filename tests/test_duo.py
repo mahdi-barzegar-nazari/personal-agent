@@ -240,3 +240,23 @@ def test_clean_code_check_is_stated_with_its_limits():
     duo = Duo(FakeAgent([result("نسخه")]), FakeAgent([result(APPROVE)]), evidence=FakeEvidence(), max_rounds=1)
     out = duo.run(1, "هدف")
     assert "✅ بررسی خودکار کد" in out.text and "درستی جمله‌ها چک نشد" in out.text
+
+
+def test_change_note_is_separated_from_the_deliverable():
+    from core.duo import split_changes
+    body, note = split_changes("# README\nمتن اصلی و کامل پروژه\n\n---\n\nتغییرها:\n- SUPABASE_KEY اصلاح شد")
+    assert body == "# README\nمتن اصلی و کامل پروژه" and note == "- SUPABASE_KEY اصلاح شد"
+    assert split_changes("متن بلند و کامل\n**تغییرها**\n- الف") == ("متن بلند و کامل", "- الف")
+    assert split_changes("بدون یادداشت") == ("بدون یادداشت", "")
+    real_section = "عنوان\nتغییرها:\n" + "- یک تغییر در نسخه‌ها\n" * 20
+    assert split_changes(real_section) == (real_section, "")   # most of the text: a real section, left alone
+
+
+def test_the_change_note_is_neither_reviewed_nor_checked_but_is_shown_as_unverified():
+    critic = FakeAgent([result(APPROVE)])
+    evidence = FakeEvidence()
+    duo = Duo(FakeAgent([result("سند کامل و درست پروژه\nتغییرها:\n- OLD_NAME حذف شد")]), critic, evidence=evidence, max_rounds=1)
+    out = duo.run(1, "هدف")
+    assert "OLD_NAME" not in critic.prompts[0] and evidence.drafts == ["سند کامل و درست پروژه"]
+    assert out.answer == "سند کامل و درست پروژه"
+    assert "تغییرها (گفته‌ی خود کدنویس، تأیید نشده):\n- OLD_NAME حذف شد" in out.text

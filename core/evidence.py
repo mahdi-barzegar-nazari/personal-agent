@@ -20,6 +20,12 @@ FILE_EXTENSIONS = ("py", "txt", "toml", "json", "yaml", "yml", "md", "sql", "sh"
 NAME_SOURCES = (".env.example", "config.py")  # where setting names are defined
 _ENV_NAME = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
 _MORE = re.compile(r"call again with offset=(\d+)")
+_EXAMPLE_SETTING = re.compile(r"(?m)^[ \t]*#?[ \t]*([A-Z][A-Z0-9_]+)=")    # NAME= or # NAME= in .env.example
+_CODE_SETTING = re.compile(r"""["']([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)["']""")  # env.get("NAME") in config.py
+
+
+def setting_names(example: str, code: str) -> list:
+    return sorted(set(_EXAMPLE_SETTING.findall(example)) | set(_CODE_SETTING.findall(code)))
 
 
 def _clean_token(token: str) -> str:
@@ -123,6 +129,11 @@ class EvidenceBuilder:
         if len(paths) > self.max_paths:
             listing += f"\n(+{len(paths) - self.max_paths} more)"
         block = f"فهرست فایل‌های ریپو ({len(paths)} فایل):\n{listing}\n\nمحتوای فایل‌های مرتبط:\n" + "\n\n".join(parts)
-        sources = "\n".join(self._read_all(name) for name in NAME_SOURCES if name in sizes)
+        contents = {name: self._read_all(name) for name in NAME_SOURCES if name in sizes}
+        sources = "\n".join(contents.values())
+        settings = setting_names(contents.get(".env.example", ""), contents.get("config.py", ""))
+        if settings:  # models misread commented-out or truncated lines; this list is complete
+            block += ("\n\nهمه‌ی متغیرهای تنظیمی پروژه (استخراج‌شده توسط کد از .env.example و config.py؛ کامل و قطعی، "
+                      "حتی اون‌هایی که توی فایل با # کامنت شدن):\n" + "، ".join(settings))
         return Evidence(text=block, labels=labels, missing_files=missing_files(draft, set(paths)),
                         unknown_names=unknown_names(draft, sources))

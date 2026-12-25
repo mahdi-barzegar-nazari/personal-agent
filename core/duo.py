@@ -66,6 +66,19 @@ class Verdict:
         return self.verdict == "APPROVE" and self.points < 2
 
 
+def split_changes(text: str):
+    """(deliverable, change note). The writer is asked to end with a "تغییرها:" note; that note is not part of the
+    document it wrote, so it must not be copied with it, reviewed as content or fact-checked."""
+    matches = list(re.finditer(r"(?m)^[ \t*#_>•-]*تغییرها[ \t*_]*[:：]?[ \t*_]*$|^[ \t*#_>•-]*تغییرها[ \t*_]*[:：]", text))
+    if not matches:
+        return text, ""
+    start = matches[-1].start()
+    body, note = text[:start], text[matches[-1].end():]
+    if not body.strip() or len(note) > len(body):   # that was a real section, not a trailing note
+        return text, ""
+    return re.sub(r"(\n[ \t]*(---+|\*\*\*+)[ \t]*)+\s*$", "", body.rstrip()), note.strip()
+
+
 def checks_text(missing, unknown) -> str:
     if not missing and not unknown:
         return "فایل یا متغیر ناموجودی پیدا نشد."
@@ -141,7 +154,7 @@ class Duo:
         self._say(chat_id, START.format(n=self.max_rounds))
         draft, critique, evidence, history = None, "", NO_EVIDENCE, []
         coder_runs, critic_runs = [], []
-        approved, weak, stop = False, False, ""
+        approved, weak, stop, changes = False, False, "", ""
         checks = None  # code fact-check of the latest draft
 
         for number in range(1, self.max_rounds + 1):
@@ -161,7 +174,7 @@ class Duo:
                                         coder_runs, critic_runs, history, "coder failed", approved, weak, "")
                 stop = "coder failed"
                 break
-            draft = made.answer
+            draft, changes = split_changes(made.answer)
             checks = None
             if time.monotonic() - began > self.deadline:
                 history.append(f"دور {number}: وقت تموم شد و این نسخه نقد نشد")
@@ -191,6 +204,8 @@ class Duo:
         if draft is None:  # the time limit hit before the coder produced anything
             return self._result(NO_DRAFT, "", False, coder_runs, critic_runs, history, stop or "time limit", False, False, "")
         text = draft[:MAX_DRAFT_OUT] + ("\n…[بقیه‌ی نسخه به‌خاطر طولانی بودن بریده شد]" if len(draft) > MAX_DRAFT_OUT else "")
+        if changes:
+            text += "\n\n—\nتغییرها (گفته‌ی خود کدنویس، تأیید نشده):\n" + changes[:900]
         if not approved and critique:
             text += "\n\nایرادهای باز مانده (از منتقد، حل‌نشده):\n" + open_issues(critique)
         return self._result(text, draft, True, coder_runs, critic_runs, history, stop, approved, weak, critique, checks)

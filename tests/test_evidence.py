@@ -125,3 +125,17 @@ def test_names_defined_far_down_a_long_config_file_are_still_known():
     finally:
         FILES["config.py"] = "def problems(): ...\n" * 40
         server.close()
+
+
+def test_evidence_lists_every_setting_including_commented_ones():
+    from core.evidence import setting_names
+    example = "TELEGRAM_BOT_TOKEN=\n# GITHUB_TOKEN=\n#  AGENT_MAX_STEPS=6\nplain text A_B not a setting"
+    code = 'env.get("OWNER_TELEGRAM_ID", "")\n_env_int(env, "DAILY_WARN", 400)\nDEFAULT_MODELS = ()'
+    assert setting_names(example, code) == ["AGENT_MAX_STEPS", "DAILY_WARN", "GITHUB_TOKEN", "OWNER_TELEGRAM_ID",
+                                            "TELEGRAM_BOT_TOKEN"]
+    server = stub()
+    try:
+        ev = builder(server).build("x")
+        assert "همه‌ی متغیرهای تنظیمی پروژه" in ev.text and "SUPABASE_SECRET_KEY" in ev.text
+    finally:
+        server.close()
