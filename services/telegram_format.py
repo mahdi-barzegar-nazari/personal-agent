@@ -15,6 +15,9 @@ from services import telegram_api
 log = logging.getLogger("agent.format")
 
 RLM = "\u200f"  # invisible right-to-left mark: a strong RTL character that sets the line direction
+# A link written by CODE (never by a model: web.py strips these control characters from anything it did not build).
+LINK = "\x01{label}\x02{url}\x01"
+_LINK = re.compile(r"\x01([^\x01\x02]+)\x02(https?://[^\x01\x02\s]+)\x01")
 _TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
@@ -96,8 +99,10 @@ def _inline(line: str, html: bool) -> str:
         tmp = _esc(tmp)
         tmp = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", tmp)
         tmp = re.sub(r"\x00(\d+)\x00", lambda m: "<code>" + _esc(spans[int(m.group(1))]) + "</code>", tmp)
+        tmp = _LINK.sub(lambda m: f'<a href="{m[2].replace(chr(34), "%22")}">{m[1]}</a>', tmp)
     else:
         tmp = tmp.replace("**", "")
+        tmp = _LINK.sub(r"\1: \2", tmp)
         tmp = re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], tmp)
     return RLM + tmp
 

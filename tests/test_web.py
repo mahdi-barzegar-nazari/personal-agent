@@ -5,7 +5,8 @@ import pytest
 
 from config import Settings
 from core import chat
-from core.web import WIDENED, drop_stale_years, search_options, CUT, PER_SOURCE_CHARS, TRUNCATED, WebSearch
+from services.telegram_format import render
+from core.web import domain_of, source_link, trusted_first, with_links, WIDENED, drop_stale_years, search_options, CUT, PER_SOURCE_CHARS, TRUNCATED, WebSearch
 from services.tavily import SearchError, TavilyClient
 from tests.fakes import FakeMemory, FakeUsage, ScriptedLLM, StubServer
 from tests.test_chat import make
@@ -60,7 +61,7 @@ def test_answer_has_sources_written_by_code_and_no_tools():
     llm = ScriptedLLM([model("q"), model()])
     out = WebSearch(FakeSearch(), llm, max_output_tokens=100).run("س")
     assert out.ok and out.answer == "جواب [1]"
-    assert "[1] Title  one\nhttps://example.com/a" in out.text and "توکن: 84" in out.text
+    assert "\x01example.com\x02https://example.com/a\x01" in out.text and "توکن: 84" in out.text
     assert all(c["tools"] is None for c in llm.calls) and TRUNCATED not in out.text
 
 
@@ -166,9 +167,35 @@ def test_an_empty_filtered_search_is_widened_and_announced():
     class OnlyUnfiltered(FakeSearch):
         def search(self, query, **options):
             self.queries.append(query)
-            return ([] if options else [dict(RESULT, published="Tue, 08 Dec 2026")]), []
+            return ([] if options else [dict(RESULT, published="Tue, 08 Dec 2026 10:00:00 GMT")]), []
 
     search = OnlyUnfiltered()
     out = WebSearch(search, ScriptedLLM([model("q"), model()]), max_output_tokens=10).run("آخرین خبر")
     assert len(search.queries) == 2 and WIDENED in out.text and "2 جستجوی Tavily" in out.text
-    assert "(Tue, 08 Dec 2026)" in out.text
+    assert "example.com · 17 آذر" in out.text
+
+
+def test_links_sit_under_the_item_that_cites_them_and_uncited_sources_are_hidden():
+    results = [dict(RESULT, url=f"https://www.site{n}.com/x") for n in (1, 2, 3)]
+    out = with_links("خلاصه\n- خبر اول [2]\n- خبر دوم【1†L3】\nمنابع: [1]، [2]", results)
+    lines = out.split("\n")
+    assert lines[1] == "- خبر اول" and "site2.com" in lines[2] and "site1.com" in lines[4]
+    assert "site3.com" not in out and "منابع:" not in out
+    assert "site3.com" in with_links("بدون شماره", results)
+
+
+def test_code_links_become_html_and_a_model_cannot_forge_one():
+    link = source_link(dict(RESULT, url='https://example.com/a?q="x"'))
+    html = render(link, True)
+    assert '<a href="https://example.com/a?q=%22x%22">example.com</a>' in html
+    assert "example.com: https://" in render(link, False)
+    assert "<a " not in render(with_links("\x01bank\x02https://evil.test\x01 [1]", [dict(RESULT)]).split("\n")[0], True)
+
+
+def test_news_asks_for_more_and_puts_agencies_first():
+    items = [dict(RESULT, url="https://aggregator.test/a"), dict(RESULT, url="https://www.reuters.com/b")]
+    assert [domain_of(i["url"]) for i in trusted_first(items)] == ["reuters.com", "aggregator.test"]
+    search, llm = FakeSearch(items), ScriptedLLM([model("ai news"), model("- x [1]")])
+    out = WebSearch(search, llm, max_output_tokens=10).run("چه خبر از هوش مصنوعی")
+    assert search.options == {"topic": "news", "time_range": "week", "max_results": 10}
+    assert "reuters.com" in out.text and "کدوم رو بیشتر باز کنم" in llm.calls[1]["messages"][0]["content"]

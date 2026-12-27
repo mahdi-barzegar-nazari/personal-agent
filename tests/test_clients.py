@@ -47,7 +47,8 @@ def test_telegram_send_and_errors(monkeypatch):
         monkeypatch.setattr(telegram_api, "API", stub.url)
         telegram_api.send_message("123456789:TOKEN", 5, "hi")
         _, path, _, body = stub.requests[0]
-        assert path == "/bot123456789:TOKEN/sendMessage" and json.loads(body) == {"chat_id": 5, "text": "hi"}
+        assert path == "/bot123456789:TOKEN/sendMessage" and json.loads(body) == {"chat_id": 5, "text": "hi",
+                                                                              "link_preview_options": {"is_disabled": True}}
         with pytest.raises(telegram_api.TelegramError) as exc:
             telegram_api.get_webhook_info("123456789:TOKEN")
         assert "TOKEN" not in str(exc.value) and "401" in str(exc.value)

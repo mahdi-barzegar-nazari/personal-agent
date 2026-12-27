@@ -42,7 +42,7 @@ def _keyboard(buttons) -> dict:
 
 
 def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=None) -> None:
-    payload = {"chat_id": chat_id, "text": text}
+    payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
     if parse_mode:
         payload["parse_mode"] = parse_mode
     if buttons:

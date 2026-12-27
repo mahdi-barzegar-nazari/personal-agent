@@ -32,7 +32,7 @@ class TavilyClient:
         self.keys = [keys] if isinstance(keys, str) else list(keys)
         self.timeout, self.base, self.max_results = timeout, base, max_results
 
-    def search(self, query: str, start=None, topic=None, time_range=None):
+    def search(self, query: str, start=None, topic=None, time_range=None, max_results=None):
         """(results, failures). results: [{"title", "url", "content", "published"}], best match first. failures: one short line for
         every key that was tried and did not work, so a dead key does not go unnoticed."""
         if not self.keys:
@@ -42,13 +42,13 @@ class TavilyClient:
         for step in range(len(self.keys)):
             index = (offset + step) % len(self.keys)
             try:
-                return self._search_with(self.keys[index], query, topic, time_range), failures
+                return self._search_with(self.keys[index], query, topic, time_range, max_results or self.max_results), failures
             except _KeyFailed as exc:
                 failures.append(f"کلید {index + 1}: {exc}")
         raise SearchError("، ".join(sorted(failures)))
 
-    def _search_with(self, key: str, query: str, topic=None, time_range=None) -> list:
-        payload = {"query": query, "search_depth": "basic", "max_results": self.max_results,
+    def _search_with(self, key: str, query: str, topic, time_range, max_results: int) -> list:
+        payload = {"query": query, "search_depth": "basic", "max_results": max_results,
                    "include_published_date": True}
         if topic:
             payload["topic"] = topic
@@ -61,7 +61,7 @@ class TavilyClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 items = json.loads(response.read(MAX_RESPONSE_BYTES))["results"]
             found = []
-            for item in items[: self.max_results]:
+            for item in items[:max_results]:
                 url = item.get("url")
                 if isinstance(url, str) and url.startswith(("https://", "http://")) and not any(c.isspace() for c in url):
                     found.append({"title": " ".join(str(item.get("title") or url).split()), "url": url,
