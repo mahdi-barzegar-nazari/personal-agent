@@ -55,27 +55,27 @@ def test_client_errors_name_the_status_but_never_the_key():
 
 
 def test_answer_has_sources_written_by_code_and_no_tools():
-    llm = ScriptedLLM([model()])
+    llm = ScriptedLLM([model("q"), model()])
     out = WebSearch(FakeSearch(), llm, max_output_tokens=100).run("س")
     assert out.ok and out.answer == "جواب [1]"
-    assert "[1] Title  one\nhttps://example.com/a" in out.text and "توکن: 42" in out.text
-    assert llm.calls[0]["tools"] is None and TRUNCATED not in out.text
+    assert "[1] Title  one\nhttps://example.com/a" in out.text and "توکن: 84" in out.text
+    assert all(c["tools"] is None for c in llm.calls) and TRUNCATED not in out.text
 
 
 def test_long_source_text_is_cut_with_a_mark_and_a_cut_answer_is_announced():
-    llm = ScriptedLLM([model(finish="length")])
+    llm = ScriptedLLM([model("q"), model(finish="length")])
     search = FakeSearch([dict(RESULT, content="x" * (PER_SOURCE_CHARS + 50))])
     out = WebSearch(search, llm, max_output_tokens=100).run("س")
-    assert "x" * PER_SOURCE_CHARS + CUT in llm.calls[0]["messages"][1]["content"]
+    assert "x" * PER_SOURCE_CHARS + CUT in llm.calls[1]["messages"][1]["content"]
     assert TRUNCATED in out.text
 
 
 def test_search_and_model_failures_are_reported():
-    failed = WebSearch(FakeSearch(fail=SearchError("HTTP 432")), ScriptedLLM([]), max_output_tokens=10).run("س")
+    failed = WebSearch(FakeSearch(fail=SearchError("HTTP 432")), ScriptedLLM([model("q")]), max_output_tokens=10).run("س")
     assert not failed.ok and "HTTP 432" in failed.text
-    empty = WebSearch(FakeSearch([]), ScriptedLLM([]), max_output_tokens=10).run("س")
+    empty = WebSearch(FakeSearch([]), ScriptedLLM([model("q")]), max_output_tokens=10).run("س")
     assert not empty.ok
-    no_model = WebSearch(FakeSearch(), ScriptedLLM([RuntimeError("HTTP 429")]), max_output_tokens=10).run("س")
+    no_model = WebSearch(FakeSearch(), ScriptedLLM([model("q"), RuntimeError("HTTP 429")]), max_output_tokens=10).run("س")
     assert not no_model.ok and "https://example.com/a" in no_model.text
 
 
@@ -91,12 +91,12 @@ def test_web_command_off_usage_and_too_long_do_not_count_or_search():
 
 def test_web_command_counts_saves_and_obeys_the_daily_cap():
     search = FakeSearch()
-    web = WebSearch(search, ScriptedLLM([model()]), max_output_tokens=10)
+    web = WebSearch(search, ScriptedLLM([model("python latest"), model()]), max_output_tokens=10)
     r, _, memory, usage = make(web=web)
     assert "https://example.com/a" in r.respond(7, "/web سؤال")
     assert memory.saved == [(7, "/web سؤال", "جواب [1]")] and usage.n == 1
     capped, _, _, _ = make(web=web, usage=FakeUsage(start=3), memory=FakeMemory())
-    assert capped.respond(7, "/web x") == chat.LIMIT_REACHED.format(n=3) and search.queries == ["سؤال"]
+    assert capped.respond(7, "/web x") == chat.LIMIT_REACHED.format(n=3) and search.queries == ["python latest"]
 
 
 def test_a_bad_key_is_skipped_and_reported_by_position():
@@ -132,7 +132,7 @@ def test_a_failed_key_is_shown_under_the_answer():
         def search(self, query):
             return self.results, ["کلید 2: HTTP 401"]
 
-    out = WebSearch(OneBad(), ScriptedLLM([model()]), max_output_tokens=10).run("س")
+    out = WebSearch(OneBad(), ScriptedLLM([model("q"), model()]), max_output_tokens=10).run("س")
     assert out.ok and "کلید 2: HTTP 401" in out.text
 
 
@@ -143,3 +143,10 @@ def test_keys_are_optional_comma_separated_hidden_and_redacted():
     assert Settings.from_env({"TAVILY_API_KEYS": two, "TAVILY_API_KEY": one}).tavily_keys == (two, one)
     assert Settings.from_env({}).tavily_keys == () and not any("TAVILY" in p for p in settings.problems())
     assert one not in redact(f"failed with {one}")
+
+
+def test_the_question_is_searched_as_is_when_wording_the_query_fails():
+    for first in (RuntimeError("HTTP 429"), model(""), model("x" * 401), model("half", finish="length")):
+        search = FakeSearch()
+        out = WebSearch(search, ScriptedLLM([first, model()]), max_output_tokens=10).run("سؤال من")
+        assert out.ok and search.queries == ["سؤال من"]
