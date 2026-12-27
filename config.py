@@ -61,6 +61,7 @@ class Settings:
     github_repos: tuple = ()  # allow-list, "owner/name"
     agent_max_steps: int = 6
     tavily_keys: tuple = field(default=(), repr=False)  # optional: enables /web
+    tick_secret: str = field(default="", repr=False)  # optional: enables reminders and the brief
     critic_models: tuple = DEFAULT_CRITIC_MODELS
     duo_max_rounds: int = 2
     reasoning_effort: str = "low"   # sent to gpt-oss models only; "off" disables it
@@ -84,6 +85,7 @@ class Settings:
             github_repos=parse_keys(env.get("GITHUB_REPOS")),
             agent_max_steps=_env_int(env, "AGENT_MAX_STEPS", 6, 1, 12),
             tavily_keys=parse_keys(env.get("TAVILY_API_KEYS"), env.get("TAVILY_API_KEY")),
+            tick_secret=env.get("TICK_SECRET", "").strip(),
             critic_models=parse_keys(env.get("CRITIC_MODEL")) or DEFAULT_CRITIC_MODELS,
             duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 2, 1, 5),
             reasoning_effort=_effort(env.get("REASONING_EFFORT", "")),
@@ -110,6 +112,11 @@ class Settings:
         if any(not _REPO_RE.match(repo) for repo in self.github_repos):
             found.append("GITHUB_REPOS must look like owner/name,owner/name.")
         return found
+
+    @property
+    def reminders_enabled(self) -> bool:
+        """A missing or malformed TICK_SECRET only turns reminders off; it must not stop the whole bot."""
+        return bool(_SECRET_RE.match(self.tick_secret))
 
     @property
     def agent_enabled(self) -> bool:

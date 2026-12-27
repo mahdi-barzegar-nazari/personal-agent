@@ -6,6 +6,7 @@ prints a key or token - keys are only ever referred to by their position (key 1,
 import logging
 import platform
 import time
+from datetime import datetime, timezone
 
 log = logging.getLogger("agent.selftest")
 
@@ -30,10 +31,11 @@ def _hint(detail: str) -> str:
 
 
 class SelfTest:
-    def __init__(self, store, memory, usage, llm, models, reader=None, webhook_info=None, tasks=None):
+    def __init__(self, store, memory, usage, llm, models, reader=None, webhook_info=None, tasks=None,
+                 timer_owner=None, timer_on=False):
         self.store, self.memory, self.usage, self.llm = store, memory, usage, llm
         self.models, self.reader, self.webhook_info = list(models), reader, webhook_info
-        self.tasks = tasks
+        self.tasks, self.timer_owner, self.timer_on = tasks, timer_owner, timer_on
 
     def run(self) -> str:
         rows = []  # (ok, text)
@@ -52,6 +54,8 @@ class SelfTest:
         check("Supabase، شمارنده", self._usage)
         if self.tasks:
             check("Supabase، کارها", self._tasks)
+        if self.tasks and self.timer_owner is not None:
+            check("زمان‌بندی (یادآور)", self._timer)
         self._groq(rows)
         self._github(rows)
         self._telegram(rows, check)
@@ -93,6 +97,17 @@ class SelfTest:
         if self.tasks.discard(SENTINEL_CHAT, task_id) is None:
             raise RuntimeError("چیزی نوشته شد ولی حذف نشد")
         return "نوشتن و حذف OK"
+
+    def _timer(self):
+        if not self.timer_on:
+            raise RuntimeError("TICK_SECRET تنظیم نشده یا کوتاه‌تر از ۱۶ کاراکتره")
+        last = self.tasks.settings(self.timer_owner).get("last_tick")
+        if not last:
+            raise RuntimeError("هنوز هیچ تیکی نرسیده ← sql/005 رو اجرا کن و مقدار رمز رو چک کن")
+        minutes = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() / 60
+        if minutes > 5:
+            raise RuntimeError(f"آخرین تیک {int(minutes)} دقیقه پیش بوده")
+        return "تیک می‌رسه"
 
     # ----- Groq -----
     def _groq(self, rows):

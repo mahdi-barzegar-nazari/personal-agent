@@ -6,7 +6,13 @@ from datetime import date, datetime, timezone
 from services.supabase_rest import RestClient, StoreError
 
 TASKS = "agent_tasks"
+SETTINGS = "agent_settings"
 RETURN = "return=representation"
+
+
+def _utc(moment: datetime) -> str:
+    """UTC with a Z, so nothing in a query string needs escaping."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class TaskStore:
@@ -19,20 +25,24 @@ class TaskStore:
             raise StoreError(f"HTTP {status}: {text}")
         try:
             rows = json.loads(text)
-            return [dict(row, due=date.fromisoformat(row["due"]) if row.get("due") else None) for row in rows]
+            return [dict(row, due=date.fromisoformat(row["due"]) if row.get("due") else None,
+                         remind_at=datetime.fromisoformat(row["remind_at"]) if row.get("remind_at") else None)
+                    for row in rows]
         except (ValueError, TypeError, KeyError):
             raise StoreError("unreadable answer from the database") from None
 
     def _match(self, chat_id: int, task_id: int, status: str) -> str:
         return f"/{TASKS}?id=eq.{int(task_id)}&chat_id=eq.{int(chat_id)}&status=eq.{status}"
 
-    def add_pending(self, chat_id: int, title: str, due) -> int:
+    def add_pending(self, chat_id: int, title: str, due, remind_at=None) -> int:
         row = {"chat_id": int(chat_id), "title": title, "due": due.isoformat() if due else None, "status": "pending"}
+        if remind_at:
+            row["remind_at"] = _utc(remind_at)
         return int(self._rows("POST", f"/{TASKS}", row)[0]["id"])
 
     def open_tasks(self, chat_id: int, limit: int = 100) -> list:
         """Soonest first, undated last."""
-        return self._rows("GET", f"/{TASKS}?select=id,title,due&chat_id=eq.{int(chat_id)}&status=eq.open"
+        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,reminded_at&chat_id=eq.{int(chat_id)}&status=eq.open"
                                  f"&order=due.asc.nullslast,id.asc&limit={int(limit)}")
 
     def confirm(self, chat_id: int, task_id: int):
@@ -51,3 +61,52 @@ class TaskStore:
     def remove(self, chat_id: int, task_id: int):
         rows = self._rows("DELETE", self._match(chat_id, task_id, "open"))
         return rows[0] if rows else None
+
+    # ----- reminders -----
+    def due_reminders(self, chat_id: int, now: datetime) -> list:
+        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at&chat_id=eq.{int(chat_id)}&status=eq.open"
+                                 f"&reminded_at=is.null&remind_at=lte.{_utc(now)}&order=remind_at.asc&limit=10")
+
+    def claim_reminder(self, chat_id: int, task_id: int, now: datetime):
+        rows = self._rows("PATCH", self._match(chat_id, task_id, "open") + "&reminded_at=is.null",
+                          {"reminded_at": _utc(now)})
+        return rows[0] if rows else None
+
+    def release_reminder(self, chat_id: int, task_id: int) -> None:
+        self._rows("PATCH", self._match(chat_id, task_id, "open"), {"reminded_at": None})
+
+    # ----- settings (one row per chat) -----
+    def settings(self, chat_id: int) -> dict:
+        status, text = self.rest.request(
+            "GET", f"/{SETTINGS}?select=brief_time,last_brief,last_tick&chat_id=eq.{int(chat_id)}", prefer=None)
+        if status != 200:
+            raise StoreError(f"HTTP {status}: {text}")
+        try:
+            rows = json.loads(text)
+            return dict(rows[0]) if rows else {}
+        except (ValueError, TypeError):
+            raise StoreError("unreadable answer from the database") from None
+
+    def _save_settings(self, chat_id: int, values: dict) -> None:
+        status, text = self.rest.request("POST", f"/{SETTINGS}?on_conflict=chat_id", {"chat_id": int(chat_id), **values},
+                                         prefer="resolution=merge-duplicates,return=minimal")
+        if status not in (200, 201, 204):
+            raise StoreError(f"HTTP {status}: {text}")
+
+    def touch_tick(self, chat_id: int, now: datetime) -> None:
+        self._save_settings(chat_id, {"last_tick": _utc(now)})
+
+    def set_brief(self, chat_id: int, brief_time, last_brief) -> None:
+        self._save_settings(chat_id, {"brief_time": brief_time,
+                                      "last_brief": last_brief.isoformat() if last_brief else None})
+
+    def claim_brief(self, chat_id: int, today: date) -> bool:
+        status, text = self.rest.request(
+            "PATCH", f"/{SETTINGS}?chat_id=eq.{int(chat_id)}&or=(last_brief.is.null,last_brief.lt.{today.isoformat()})",
+            {"last_brief": today.isoformat()}, prefer=RETURN)
+        if status != 200:
+            raise StoreError(f"HTTP {status}: {text}")
+        return text.strip() not in ("", "[]")
+
+    def release_brief(self, chat_id: int, previous) -> None:
+        self._save_settings(chat_id, {"last_brief": previous})

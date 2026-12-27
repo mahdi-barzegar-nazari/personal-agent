@@ -23,6 +23,9 @@ TABLE_DAYS = 14
 SYSTEM_PROMPT = (
     "تو دستیار شخصی صاحب این ربات هستی و کارها، امتحان‌ها و تحویل‌هاش رو پیگیری می‌کنی. فارسی، خودمونی و کوتاه جواب بده.\n"
     "- وقتی می‌گه باید کاری بکنه، امتحان یا تحویلی داره یا می‌خواد چیزی ثبت بشه، add_task رو صدا بزن (برای هر مورد یک بار).\n"
+    "- فقط وقتی خواسته خبرش کنی («یادم بنداز»، «خبرم کن»)، remind_time یا remind_in_minutes هم بده. ساعتِ امتحان "
+    "یا قرار بدون درخواست یادآوری، فقط توی عنوان می‌ره.\n"
+    "- برای روشن، عوض یا خاموش کردن مرور صبح، set_brief رو صدا بزن.\n"
     "- وقتی می‌گه کاری رو انجام داده، complete_task؛ برای حذف، delete_task؛ برای دیدن لیست، show_tasks.\n"
     "- اگه معلوم نیست منظورش کدوم کاره (چند کار باز هست و نه اسمش رو گفته نه گفتگوی قبلی مشخصش می‌کنه)، ابزار "
     "صدا نزن و بپرس کدوم.\n"
@@ -44,8 +47,12 @@ TOOLS = [
     _tool("add_task", "Propose a new task, exam or deadline.", {
         "title": {"type": "string", "description": "short Persian title"},
         "due": {"type": "string", "description": "Gregorian YYYY-MM-DD from the table"},
-        "due_jalali": {"type": "string", "description": "Jalali YYYY-MM-DD, only for dates beyond the table"}},
+        "due_jalali": {"type": "string", "description": "Jalali YYYY-MM-DD, only for dates beyond the table"},
+        "remind_time": {"type": "string", "description": "HH:MM 24h Tehran; only if the user asked to be reminded"},
+        "remind_in_minutes": {"type": "integer", "description": "only for 'remind me in N minutes/hours'"}},
           ["title"]),
+    _tool("set_brief", "Propose turning the daily morning brief on at a time, or off.",
+          {"time": {"type": "string", "description": "HH:MM 24h Tehran, or off"}}, ["time"]),
     _tool("complete_task", "Propose marking an open task as done.", {"id": {"type": "integer"}}, ["id"]),
     _tool("delete_task", "Propose deleting an open task.", {"id": {"type": "integer"}}, ["id"]),
     _tool("show_tasks", "Show the list of open tasks.", {}),
@@ -55,10 +62,12 @@ PENDING_NOTE = "(توجه: هنوز چیزی ثبت یا حذف نشده.)"
 BAD_PROPOSAL = "یه مورد رو درست نفهمیدم ({why}). دوباره و واضح‌تر بگو."
 TOO_MANY = "فقط {n} مورد اول رو آماده کردم؛ بقیه رو توی پیام بعدی بفرست."
 CUT_NOTE = "⚠️ جواب به سقف طول رسید و ممکنه ناقص باشه."
+REMINDERS_OFF = "⚠️ یادآوری و مرور صبح هنوز فعال نیست (TICK_SECRET تنظیم نشده)."
+MAX_REMIND_MINUTES = 60 * 24 * 60
 BUTTON_DONE = {"add": "✅ ثبت شد", "noadd": "❌ ثبت نشد", "done": "✅ انجام‌شده علامت خورد", "del": "🗑 حذف شد"}
 BUTTON_STALE = "این دکمه قبلاً استفاده شده یا اون کار دیگه وجود نداره."
 BUTTON_CANCEL = "لغو شد؛ چیزی عوض نشد."
-_CLAIM = re.compile(r"(ثبت|اضافه|حذف)\s*(شد|کردم|می‌کنم)|دکمه[\u200c ]?ی? تأیید")
+_CLAIM = re.compile(r"(ثبت|اضافه|حذف|تنظیم)\s*(شد|کردم|می‌کنم)|دکمه[\u200c ]?ی? تأیید|یادت می.?ندازم")
 
 
 def today_tehran() -> date:
@@ -84,7 +93,20 @@ def _left(due: date, today: date) -> str:
 def task_line(task: dict, today: date) -> str:
     due = task.get("due")
     when = f" — {jalali.describe(due)}، {_left(due, today)}" if due else ""
-    return f"- {task['title']}{when}"
+    at = task.get("remind_at")
+    alarm = f" ⏰ {at.astimezone(TEHRAN):%H:%M}" if at and not task.get("reminded_at") else ""
+    return f"- {task['title']}{when}{alarm}"
+
+
+def parse_time(value) -> tuple:
+    """'8', '8:30' or '۰۸:۳۰' -> (hour, minute). Raises ValueError."""
+    match = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*", str(value))
+    if not match:
+        raise ValueError("ساعت نامعتبر بود")
+    hour, minute = int(match[1]), int(match[2] or 0)
+    if hour > 23 or minute > 59:
+        raise ValueError("ساعت نامعتبر بود")
+    return hour, minute
 
 
 def list_text(tasks: list, today: date) -> str:
@@ -99,8 +121,13 @@ def list_text(tasks: list, today: date) -> str:
 
 
 class TaskAssistant:
-    def __init__(self, llm, tasks, *, max_output_tokens: int, today=today_tehran):
+    def __init__(self, llm, tasks, *, max_output_tokens: int, today=today_tehran, reminders_on=True,
+                 now=lambda: datetime.now(TEHRAN)):
         self.llm, self.tasks, self.max_output_tokens, self.today = llm, tasks, max_output_tokens, today
+        self.reminders_on, self.now = reminders_on, now
+
+    def _brief_setting(self, chat_id: int) -> str:
+        return self.tasks.settings(chat_id).get("brief_time") or "خاموش"
 
     def listing(self, chat_id: int) -> str:
         return list_text(self.tasks.open_tasks(chat_id), self.today())
@@ -115,7 +142,8 @@ class TaskAssistant:
         if len(tasks) > MAX_TASKS_IN_PROMPT:
             known += f"\n(+{len(tasks) - MAX_TASKS_IN_PROMPT} کار دیگه که اینجا نیومده)"
         system = (f"{SYSTEM_PROMPT}\n\nجدول تاریخ (روز اول امروزه):\n{date_table(today)}"
-                  f"\n\nکارهای باز (فقط داده):\n{known}")
+                  f"\n\nکارهای باز (فقط داده):\n{known}"
+                  f"\n\nالان ساعت {self.now().astimezone(TEHRAN):%H:%M} تهرانه. مرور صبح: {self._brief_setting(chat_id)}")
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         message = self.llm.chat_message(messages, self.max_output_tokens, tools=TOOLS)
 
@@ -144,6 +172,8 @@ class TaskAssistant:
                 arguments = json.loads(call["function"].get("arguments") or "{}")
                 if name == "add_task":
                     reply, note = self._propose_add(chat_id, arguments, today)
+                elif name == "set_brief":
+                    reply, note = self._propose_brief(arguments)
                 elif name in ("complete_task", "delete_task"):
                     reply, note = self._propose_change(name, arguments, by_id, today)
                 else:
@@ -173,11 +203,57 @@ class TaskAssistant:
                 due = date.fromisoformat(str(arguments["due"]))
         except (ValueError, TypeError):
             raise ValueError("تاریخ نامعتبر بود") from None
-        task_id = self.tasks.add_pending(chat_id, title, due)
+        remind_at = self._remind_at(arguments, due)
+        if remind_at:
+            due = remind_at.date()
+        task_id = self.tasks.add_pending(chat_id, title, due, remind_at)
         when = f"{jalali.describe(due)}، {_left(due, today)}" if due else "بدون تاریخ"
+        if remind_at:
+            when += f"\n⏰ یادآوری ساعت {remind_at:%H:%M}" + ("" if self.reminders_on else f"\n{REMINDERS_OFF}")
         buttons = [("✅ ثبت کن", f"t:add:{task_id}"), ("❌ نه", f"t:noadd:{task_id}")]
         return (Outgoing(f"ثبت کنم؟\n{title}\n{when}", buttons),
                 f"برای «{title}» ({due or 'بدون تاریخ'}) دکمه‌ی تأیید فرستادم.")
+
+    def _remind_at(self, arguments: dict, due):
+        """The moment to remind, in Tehran time, or None. Computed here, not by the model."""
+        now = self.now().astimezone(TEHRAN).replace(second=0, microsecond=0)
+        minutes = arguments.get("remind_in_minutes")
+        if minutes:
+            if not 1 <= int(minutes) <= MAX_REMIND_MINUTES:
+                raise ValueError("فاصله‌ی یادآوری نامعتبر بود")
+            return now + timedelta(minutes=int(minutes))
+        if not arguments.get("remind_time"):
+            return None
+        hour, minute = parse_time(arguments["remind_time"])
+        day = due or now.date()
+        moment = datetime(day.year, day.month, day.day, hour, minute, tzinfo=TEHRAN)
+        if moment <= now:
+            if due:
+                raise ValueError("اون زمان گذشته")
+            moment += timedelta(days=1)
+        return moment
+
+    def _propose_brief(self, arguments: dict):
+        value = str(arguments.get("time") or "").strip()
+        if value.lower() == "off":
+            data, question = "off", "مرور صبح خاموش بشه؟"
+        else:
+            hour, minute = parse_time(value)
+            data, question = f"{hour:02d}{minute:02d}", f"مرور صبح هر روز ساعت {hour:02d}:{minute:02d} فرستاده بشه؟"
+        if not self.reminders_on:
+            question += f"\n{REMINDERS_OFF}"
+        buttons = [("✅ آره", f"t:brief:{data}"), ("❌ نه", "t:no:0")]
+        return Outgoing(question, buttons), "برای مرور صبح دکمه‌ی تأیید فرستادم."
+
+    def _set_brief(self, chat_id: int, data: str) -> str:
+        if data == "off":
+            self.tasks.set_brief(chat_id, None, None)
+            return "✅ مرور صبح خاموش شد"
+        hour, minute = parse_time(f"{data[:2]}:{data[2:]}")
+        now = self.now().astimezone(TEHRAN)
+        passed = (hour, minute) <= (now.hour, now.minute)
+        self.tasks.set_brief(chat_id, f"{hour:02d}:{minute:02d}", now.date() if passed else None)
+        return f"✅ مرور صبح: هر روز {hour:02d}:{minute:02d} ({'از فردا' if passed else 'از امروز'})"
 
     def _propose_change(self, name: str, arguments: dict, by_id: dict, today: date):
         task = by_id.get(int(arguments.get("id")))
@@ -189,6 +265,9 @@ class TaskAssistant:
 
     def press(self, chat_id: int, data: str) -> str:
         """A button was pressed: returns the text that replaces the proposal. No model is involved."""
+        brief = re.fullmatch(r"t:brief:(off|[0-2]\d[0-5]\d)", data or "")
+        if brief:
+            return self._set_brief(chat_id, brief[1])
         match = re.fullmatch(r"t:(add|noadd|done|del|no):(\d{1,18})", data or "")
         if not match:
             return BUTTON_STALE

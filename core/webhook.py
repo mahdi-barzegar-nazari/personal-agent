@@ -28,6 +28,8 @@ class Deps:
     press: Callable = None             # press(chat_id, data) -> new text for the message whose button was pressed
     edit: Callable = None              # edit(chat_id, message_id, text)
     answer: Callable = None            # answer(callback_id, alert_text="")
+    tick: Callable = None              # tick() -> summary; None when reminders are off
+    tick_secret: str = ""
 
 
 def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
@@ -127,3 +129,14 @@ def _button(deps: Deps, query: dict, update_id) -> int:
             except Exception:
                 log.error("Could not send the button result either.")
     return 200
+
+
+def handle_tick(deps: Deps, secret_header: str):
+    """(status, summary) for the timer call from Supabase Cron."""
+    if not deps.tick or not hmac.compare_digest((secret_header or "").encode(), deps.tick_secret.encode()):
+        return 403, None
+    try:
+        return 200, deps.tick()
+    except Exception as exc:
+        log.error("Timer tick failed (%s: %s).", type(exc).__name__, exc)
+        return 500, None

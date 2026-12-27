@@ -26,7 +26,10 @@ class FakeTasks:
             raise StoreError("HTTP 404: no table")
         return [r for r in self.rows.values() if r["status"] == "open"]
 
-    def add_pending(self, chat_id, title, due):
+    def settings(self, chat_id):
+        return {}
+
+    def add_pending(self, chat_id, title, due, remind_at=None):
         number = max(self.rows, default=0) + 1
         self.rows[number] = {"id": number, "title": title, "due": due, "status": "pending"}
         return number

@@ -19,6 +19,7 @@ from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
 from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT, Duo  # noqa: E402
 from core.evidence import EvidenceBuilder  # noqa: E402
+from core.scheduler import Scheduler  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from core.web import WebSearch  # noqa: E402
 from services import telegram_api, telegram_format  # noqa: E402
@@ -72,10 +73,14 @@ def _build_deps():
         max_rounds=settings.duo_max_rounds, notify=notify,
     )
     tasks = TaskStore(rest)
-    assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens)
+    assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
+                              reminders_on=settings.reminders_enabled)
+    scheduler = Scheduler(tasks, lambda chat_id, reply: telegram_format.send_reply(
+        settings.telegram_token, chat_id, reply), settings.owner_id)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
-                        tasks=tasks)
+                        tasks=tasks,
+                        timer_owner=settings.owner_id, timer_on=settings.reminders_enabled)
     web = None
     if settings.tavily_keys:
         web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
@@ -92,6 +97,8 @@ def _build_deps():
         send=lambda chat_id, reply: telegram_format.send_reply(settings.telegram_token, chat_id, reply),
         respond=responder.respond,
         press=assistant.press,
+        tick=scheduler.run if settings.reminders_enabled else None,
+        tick_secret=settings.tick_secret,
         edit=lambda chat_id, message_id, text: telegram_format.edit_formatted(
             settings.telegram_token, chat_id, message_id, text),
         answer=lambda callback_id, alert="": telegram_api.answer_callback(settings.telegram_token, callback_id, alert),
@@ -136,5 +143,10 @@ def app(environ, start_response):
     if deps is None:
         log.error("Configuration incomplete: %s", "; ".join(problems))
         return _respond(start_response, 500)
+    tick_header = environ.get("HTTP_X_TICK_SECRET")
+    if tick_header is not None:  # the timer is recognised by its header, whatever path it came through
+        status, summary = webhook.handle_tick(deps, tick_header)
+        payload = json.dumps(summary).encode() if summary is not None else b""
+        return _respond(start_response, status, payload, "application/json")
     status = webhook.handle(deps, body, environ.get("HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN"))
     return _respond(start_response, status)
