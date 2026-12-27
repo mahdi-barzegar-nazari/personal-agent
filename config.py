@@ -60,6 +60,7 @@ class Settings:
     github_token: str = field(default="", repr=False)  # fine-grained, read-only
     github_repos: tuple = ()  # allow-list, "owner/name"
     agent_max_steps: int = 6
+    tavily_key: str = field(default="", repr=False)  # optional: enables /web
     critic_models: tuple = DEFAULT_CRITIC_MODELS
     duo_max_rounds: int = 2
     reasoning_effort: str = "low"   # sent to gpt-oss models only; "off" disables it
@@ -82,6 +83,7 @@ class Settings:
             github_token=env.get("GITHUB_TOKEN", "").strip(),
             github_repos=parse_keys(env.get("GITHUB_REPOS")),
             agent_max_steps=_env_int(env, "AGENT_MAX_STEPS", 6, 1, 12),
+            tavily_key=env.get("TAVILY_API_KEY", "").strip(),
             critic_models=parse_keys(env.get("CRITIC_MODEL")) or DEFAULT_CRITIC_MODELS,
             duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 2, 1, 5),
             reasoning_effort=_effort(env.get("REASONING_EFFORT", "")),

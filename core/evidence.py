@@ -130,7 +130,8 @@ class EvidenceBuilder:
 
         parts, labels, used = [], [], 0
         for path in picks[: self.max_files]:
-            limit = min(self.per_file, self.max_chars - used)
+            cap = self.per_file + 500 if path == ".env.example" else self.per_file  # its comments matter: keep it whole
+            limit = min(cap, self.max_chars - used)
             if limit < MIN_PART:
                 break
             core = path in CORE

@@ -19,12 +19,14 @@ from core.chat import Responder  # noqa: E402
 from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT, Duo  # noqa: E402
 from core.evidence import EvidenceBuilder  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
+from core.web import WebSearch  # noqa: E402
 from services import telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
 from services.llm import GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
 from services.store import SupabaseStore  # noqa: E402
 from services.supabase_rest import RestClient  # noqa: E402
+from services.tavily import TavilyClient  # noqa: E402
 from utils.log import setup_logging  # noqa: E402
 
 setup_logging()
@@ -69,8 +71,11 @@ def _build_deps():
     )
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token))
+    web = None
+    if settings.tavily_key:
+        web = WebSearch(TavilyClient(settings.tavily_key), llm, max_output_tokens=settings.max_output_tokens)
     responder = Responder(
-        llm, memory, usage, agent=agent, selftest=selftest, duo=duo,
+        llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
