@@ -72,8 +72,8 @@ def _build_deps():
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token))
     web = None
-    if settings.tavily_key:
-        web = WebSearch(TavilyClient(settings.tavily_key), llm, max_output_tokens=settings.max_output_tokens)
+    if settings.tavily_keys:
+        web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
     responder = Responder(
         llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,

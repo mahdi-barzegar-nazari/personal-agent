@@ -32,7 +32,7 @@ class WebSearch:
 
     def run(self, question: str) -> AgentResult:
         try:
-            results = self.search.search(question)
+            results, key_failures = self.search.search(question)
         except Exception as exc:
             log.error("Web search failed (%s: %s)", type(exc).__name__, exc)
             return AgentResult(SEARCH_FAILED.format(reason=str(exc)[:200]), "", False)
@@ -59,6 +59,8 @@ class WebSearch:
 
         answer = message["content"]
         lines = [answer, "", "—", "منابع (فهرست از کد؛ مدل فقط تکه‌ی کوتاهی از هر کدوم رو دیده):", sources]
+        if key_failures:
+            lines.append("⚠️ بعضی کلیدهای Tavily کار نکردن و رفتم سراغ بعدی: " + "، ".join(key_failures))
         if message.get("finish_reason") == "length":
             lines.append(TRUNCATED)
         tokens = message.get("tokens") or 0

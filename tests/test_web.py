@@ -22,7 +22,7 @@ class FakeSearch:
         self.queries.append(query)
         if self.fail:
             raise self.fail
-        return self.results
+        return self.results, []
 
 
 def model(text="جواب [1]", finish="stop"):
@@ -33,7 +33,8 @@ def test_client_sends_one_basic_search_and_keeps_only_web_links():
     items = [RESULT, {"title": "bad", "url": "javascript:x", "content": "no"}]
     server = StubServer(lambda m, p, h, b: (200, json.dumps({"results": items}).encode()))
     try:
-        found = TavilyClient("k" * 20, base=server.url).search("سؤال")
+        found, failures = TavilyClient("k" * 20, base=server.url).search("سؤال")
+        assert failures == []
         method, path, headers, body = server.requests[0]
         assert method == "POST" and path == "/search" and headers["Authorization"] == "Bearer " + "k" * 20
         assert json.loads(body) == {"query": "سؤال", "search_depth": "basic", "max_results": 5}
@@ -98,9 +99,47 @@ def test_web_command_counts_saves_and_obeys_the_daily_cap():
     assert capped.respond(7, "/web x") == chat.LIMIT_REACHED.format(n=3) and search.queries == ["سؤال"]
 
 
-def test_the_key_is_optional_hidden_and_redacted():
-    key = "tvly-dev-" + "a1" * 12
-    settings = Settings.from_env({"TAVILY_API_KEY": key})
-    assert settings.tavily_key == key and key not in repr(settings)
-    assert Settings.from_env({}).tavily_key == "" and not any("TAVILY" in p for p in settings.problems())
-    assert key not in redact(f"failed with {key}")
+def test_a_bad_key_is_skipped_and_reported_by_position():
+    def responder(method, path, headers, body):
+        if headers["Authorization"].endswith("bad-key"):
+            return 401, b"{}"
+        return 200, json.dumps({"results": [RESULT]}).encode()
+
+    server = StubServer(responder)
+    try:
+        client = TavilyClient(("bad-key", "good-key"), base=server.url)
+        found, failures = client.search("x", start=0)
+        assert found and len(failures) == 1 and failures[0].startswith("کلید 1: HTTP 401")
+        assert "bad-key" not in failures[0] and len(server.requests) == 2
+        assert client.search("x", start=1)[1] == []
+    finally:
+        server.close()
+
+
+def test_all_keys_failing_names_each_one_and_a_refused_request_is_not_retried():
+    for status, calls, expected in ((432, 2, "کلید 2: HTTP 432"), (400, 1, "HTTP 400")):
+        server = StubServer(lambda m, p, h, b, status=status: (status, b"{}"))
+        try:
+            with pytest.raises(SearchError) as info:
+                TavilyClient(("k1", "k2"), base=server.url).search("x")
+            assert expected in str(info.value) and len(server.requests) == calls
+        finally:
+            server.close()
+
+
+def test_a_failed_key_is_shown_under_the_answer():
+    class OneBad(FakeSearch):
+        def search(self, query):
+            return self.results, ["کلید 2: HTTP 401"]
+
+    out = WebSearch(OneBad(), ScriptedLLM([model()]), max_output_tokens=10).run("س")
+    assert out.ok and "کلید 2: HTTP 401" in out.text
+
+
+def test_keys_are_optional_comma_separated_hidden_and_redacted():
+    one, two = "tvly-dev-" + "a1" * 12, "tvly-dev-" + "b2" * 12
+    settings = Settings.from_env({"TAVILY_API_KEY": f"{one}, {two}"})
+    assert settings.tavily_keys == (one, two) and one not in repr(settings)
+    assert Settings.from_env({"TAVILY_API_KEYS": two, "TAVILY_API_KEY": one}).tavily_keys == (two, one)
+    assert Settings.from_env({}).tavily_keys == () and not any("TAVILY" in p for p in settings.problems())
+    assert one not in redact(f"failed with {one}")
