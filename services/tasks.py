@@ -8,6 +8,7 @@ from services.supabase_rest import RestClient, StoreError
 TASKS = "agent_tasks"
 SETTINGS = "agent_settings"
 RETURN = "return=representation"
+DETAILS = "note,repeat_minutes,repeat_night,replaces"
 
 
 def _utc(moment: datetime) -> str:
@@ -26,7 +27,8 @@ class TaskStore:
         try:
             rows = json.loads(text)
             return [dict(row, due=date.fromisoformat(row["due"]) if row.get("due") else None,
-                         remind_at=datetime.fromisoformat(row["remind_at"]) if row.get("remind_at") else None)
+                         **{key: datetime.fromisoformat(row[key]) if row.get(key) else None
+                            for key in ("remind_at", "reminded_at")})
                     for row in rows]
         except (ValueError, TypeError, KeyError):
             raise StoreError("unreadable answer from the database") from None
@@ -34,15 +36,16 @@ class TaskStore:
     def _match(self, chat_id: int, task_id: int, status: str) -> str:
         return f"/{TASKS}?id=eq.{int(task_id)}&chat_id=eq.{int(chat_id)}&status=eq.{status}"
 
-    def add_pending(self, chat_id: int, title: str, due, remind_at=None) -> int:
+    def add_pending(self, chat_id: int, title: str, due, remind_at=None, extra=None) -> int:
         row = {"chat_id": int(chat_id), "title": title, "due": due.isoformat() if due else None, "status": "pending"}
         if remind_at:
             row["remind_at"] = _utc(remind_at)
+        row.update(extra or {})
         return int(self._rows("POST", f"/{TASKS}", row)[0]["id"])
 
     def open_tasks(self, chat_id: int, limit: int = 100) -> list:
         """Soonest first, undated last."""
-        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,reminded_at&chat_id=eq.{int(chat_id)}&status=eq.open"
+        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,reminded_at,{DETAILS}&chat_id=eq.{int(chat_id)}&status=eq.open"
                                  f"&order=due.asc.nullslast,id.asc&limit={int(limit)}")
 
     def confirm(self, chat_id: int, task_id: int):
@@ -64,7 +67,7 @@ class TaskStore:
 
     # ----- reminders -----
     def due_reminders(self, chat_id: int, now: datetime) -> list:
-        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at&chat_id=eq.{int(chat_id)}&status=eq.open"
+        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,{DETAILS}&chat_id=eq.{int(chat_id)}&status=eq.open"
                                  f"&reminded_at=is.null&remind_at=lte.{_utc(now)}&order=remind_at.asc&limit=10")
 
     def claim_reminder(self, chat_id: int, task_id: int, now: datetime):
@@ -74,6 +77,12 @@ class TaskStore:
 
     def release_reminder(self, chat_id: int, task_id: int) -> None:
         self._rows("PATCH", self._match(chat_id, task_id, "open"), {"reminded_at": None})
+
+    def move_reminder(self, chat_id: int, task_id: int, old: datetime, new: datetime):
+        """Claims a repeating reminder by moving it to its next time; only the first caller still sees `old`."""
+        rows = self._rows("PATCH", self._match(chat_id, task_id, "open") + f"&remind_at=eq.{_utc(old)}",
+                          {"remind_at": _utc(new), "due": new.date().isoformat(), "reminded_at": None})
+        return rows[0] if rows else None
 
     # ----- settings (one row per chat) -----
     def settings(self, chat_id: int) -> dict:

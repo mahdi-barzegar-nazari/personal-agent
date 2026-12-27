@@ -22,10 +22,12 @@ class TimerTasks(FakeTasks):
         super().__init__(rows)
         self.config = {"brief_time": brief, "last_brief": last_brief}
 
-    def add_pending(self, chat_id, title, due, remind_at=None):
-        number = super().add_pending(chat_id, title, due, remind_at)
-        self.rows[number]["remind_at"] = remind_at
-        return number
+    def move_reminder(self, chat_id, task_id, old, new):
+        row = self.rows[task_id]
+        if row["remind_at"] != old:
+            return None
+        row.update(remind_at=new, due=new.date())
+        return row
 
     def settings(self, chat_id):
         return dict(self.config)

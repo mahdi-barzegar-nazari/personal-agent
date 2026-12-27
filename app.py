@@ -72,18 +72,18 @@ def _build_deps():
         evidence=EvidenceBuilder(duo_reader, settings.github_repos[0]) if duo_reader else None,
         max_rounds=settings.duo_max_rounds, notify=notify,
     )
+    web = None
+    if settings.tavily_keys:
+        web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
     tasks = TaskStore(rest)
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
-                              reminders_on=settings.reminders_enabled)
+                              reminders_on=settings.reminders_enabled, web=web)
     scheduler = Scheduler(tasks, lambda chat_id, reply: telegram_format.send_reply(
-        settings.telegram_token, chat_id, reply), settings.owner_id)
+        settings.telegram_token, chat_id, reply), settings.owner_id, advise=assistant.advise)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
                         tasks=tasks,
                         timer_owner=settings.owner_id, timer_on=settings.reminders_enabled)
-    web = None
-    if settings.tavily_keys:
-        web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
     responder = Responder(
         llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web, assistant=assistant,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,

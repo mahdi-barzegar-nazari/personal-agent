@@ -96,6 +96,7 @@ class SelfTest:
         task_id = self.tasks.add_pending(SENTINEL_CHAT, "selftest", None)
         if self.tasks.discard(SENTINEL_CHAT, task_id) is None:
             raise RuntimeError("چیزی نوشته شد ولی حذف نشد")
+        self.tasks.open_tasks(SENTINEL_CHAT)  # reads every column, so a missing migration shows up here
         return "نوشتن و حذف OK"
 
     def _timer(self):
