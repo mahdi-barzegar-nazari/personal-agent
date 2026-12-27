@@ -39,12 +39,11 @@ def builder(server, **kw):
     return EvidenceBuilder(reader, "me/proj", **kw)
 
 
-def test_files_mentioned_in_the_draft_come_first_then_the_usual_suspects():
+def test_core_files_come_first_then_what_the_draft_mentions():
     server = stub()
     try:
         ev = builder(server).build("Set SUPABASE_URL as in `.env.example`; the entry is core/chat.py and docs/guide.md.")
-        assert ev.error == "" and ev.labels[:3] == [".env.example", "core/chat.py", "docs/guide.md"]
-        assert "config.py" in ev.labels and len(ev.labels) <= 4
+        assert ev.error == "" and ev.labels == [".env.example", "config.py", "app.py", "core/chat.py", "docs/guide.md"]
         assert "فهرست فایل‌های ریپو (8 فایل)" in ev.text and "[file: .env.example]" in ev.text
         assert "SUPABASE_SECRET_KEY" in ev.text
     finally:
@@ -77,7 +76,7 @@ def test_sizes_are_bounded():
     try:
         ev = builder(server, per_file=300, max_chars=700, max_files=3, max_paths=3).build("config.py")
         assert "(+5 more)" in ev.text
-        assert ev.text.count("[file: ") <= 3 and "ادامه‌ی فایل" in ev.text
+        assert ev.text.count("[file: ") <= 3 and "وسط فایل" in ev.text
         assert len(ev.text) < 1800
     finally:
         server.close()
@@ -96,7 +95,7 @@ def test_dotfiles_and_relative_prefixes_in_the_draft_are_recognised():
     server = stub()
     try:
         ev = builder(server).build("Copy ./config.py and `.env.example` then run /core/chat.py.")
-        assert ev.labels[:3] == ["config.py", ".env.example", "core/chat.py"]
+        assert ev.labels == [".env.example", "config.py", "app.py", "core/chat.py"]
     finally:
         server.close()
 
@@ -138,4 +137,25 @@ def test_evidence_lists_every_setting_including_commented_ones():
         ev = builder(server).build("x")
         assert "همه‌ی متغیرهای تنظیمی پروژه" in ev.text and "SUPABASE_SECRET_KEY" in ev.text
     finally:
+        server.close()
+
+
+def test_many_mentioned_files_cannot_push_out_the_core_files():
+    server = stub()
+    try:
+        ev = builder(server, max_files=4).build("docs/guide.md core/chat.py big.txt logo.png")
+        assert ev.labels == [".env.example", "config.py", "app.py", "docs/guide.md"]
+    finally:
+        server.close()
+
+
+def test_a_long_core_file_keeps_its_start_and_its_end():
+    FILES["config.py"] = "FIRST_LINE\n" + "# filler line\n" * 600 + "LAST_CHECK\n"
+    server = stub()
+    try:
+        ev = builder(server).build("x")
+        assert "FIRST_LINE" in ev.text and "LAST_CHECK" in ev.text and "وسط فایل" in ev.text
+        assert "app.py" in ev.labels and len(ev.text) < 4000
+    finally:
+        FILES["config.py"] = "def problems(): ...\n" * 40
         server.close()

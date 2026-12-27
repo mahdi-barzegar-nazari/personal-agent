@@ -76,7 +76,7 @@ def split_changes(text: str):
     body, note = text[:start], text[matches[-1].end():]
     if not body.strip() or len(note) > len(body):   # that was a real section, not a trailing note
         return text, ""
-    return re.sub(r"(\n[ \t]*(---+|\*\*\*+)[ \t]*)+\s*$", "", body.rstrip()), note.strip()
+    return re.sub(r"(\n[ \t]*(---+|\*\*\*+)[ \t]*)+\s*$", "", body.rstrip()).rstrip(), note.strip()
 
 
 def checks_text(missing, unknown) -> str:
