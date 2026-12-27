@@ -80,7 +80,7 @@ class StubServer:
                 self.end_headers()
                 self.wfile.write(payload)
 
-            do_POST = do_DELETE = do_GET = _do
+            do_POST = do_DELETE = do_GET = do_PATCH = _do
 
             def log_message(self, *a):
                 pass

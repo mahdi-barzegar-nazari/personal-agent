@@ -30,9 +30,10 @@ def _hint(detail: str) -> str:
 
 
 class SelfTest:
-    def __init__(self, store, memory, usage, llm, models, reader=None, webhook_info=None):
+    def __init__(self, store, memory, usage, llm, models, reader=None, webhook_info=None, tasks=None):
         self.store, self.memory, self.usage, self.llm = store, memory, usage, llm
         self.models, self.reader, self.webhook_info = list(models), reader, webhook_info
+        self.tasks = tasks
 
     def run(self) -> str:
         rows = []  # (ok, text)
@@ -49,6 +50,8 @@ class SelfTest:
         check("Supabase، جدول به‌روزرسانی‌ها", self._updates)
         check("Supabase، حافظه‌ی چت", self._messages)
         check("Supabase، شمارنده", self._usage)
+        if self.tasks:
+            check("Supabase، کارها", self._tasks)
         self._groq(rows)
         self._github(rows)
         self._telegram(rows, check)
@@ -85,6 +88,12 @@ class SelfTest:
             raise RuntimeError("شمارنده کار نکرد")
         return "تابع شمارش و خوندن OK"
 
+    def _tasks(self):
+        task_id = self.tasks.add_pending(SENTINEL_CHAT, "selftest", None)
+        if self.tasks.discard(SENTINEL_CHAT, task_id) is None:
+            raise RuntimeError("چیزی نوشته شد ولی حذف نشد")
+        return "نوشتن و حذف OK"
+
     # ----- Groq -----
     def _groq(self, rows):
         try:
@@ -120,6 +129,9 @@ class SelfTest:
             info = self.webhook_info()
             if not info.get("url"):
                 raise RuntimeError("هیچ webhook ثبت نشده")
+            allowed = info.get("allowed_updates")
+            if self.tasks and allowed and "callback_query" not in allowed:
+                raise RuntimeError("دکمه‌ها ثبت نشدن ← scripts/set_webhook.py رو دوباره اجرا کن")
             pending = info.get("pending_update_count", 0)
             text = f"ثبت شده، در صف: {pending}"
             message, when = info.get("last_error_message"), info.get("last_error_date")

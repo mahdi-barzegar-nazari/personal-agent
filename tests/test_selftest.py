@@ -100,3 +100,11 @@ def test_telegram_webhook_states():
 def test_counter_failure_is_reported():
     out = make(usage=FakeUsage(fail=True)).run()
     assert "❌ Supabase، شمارنده" in out
+
+
+def test_selftest_checks_the_task_table_and_that_buttons_are_registered():
+    from tests.test_tasks import FakeTasks
+    info = {"url": "https://x", "allowed_updates": ["message"]}
+    test = SelfTest(None, None, None, None, [], webhook_info=lambda: info, tasks=FakeTasks())
+    out = test.run()
+    assert "✅ Supabase، کارها" in out and "set_webhook.py" in out

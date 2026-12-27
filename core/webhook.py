@@ -15,6 +15,7 @@ log = logging.getLogger("agent.webhook")
 
 MAX_BODY_BYTES = 1_000_000
 INTERNAL_ERROR = "یه خطای داخلی پیش اومد؛ لاگ ورسل رو ببین."
+BUTTON_FAILED = "نشد. چیزی عوض نشد یا معلوم نیست؛ لیست رو با /tasks چک کن و اگه لازم بود دوباره بزن."
 
 
 @dataclass
@@ -23,7 +24,10 @@ class Deps:
     webhook_secret: str
     store: object                      # needs claim_update(int) -> bool and release_update(int)
     send: Callable[[int, str], None]   # send(chat_id, text); raises on failure
-    respond: Callable[[int, str], str]  # respond(chat_id, text) -> reply text
+    respond: Callable[[int, str], str]  # respond(chat_id, text) -> reply (see telegram_format.send_reply)
+    press: Callable = None             # press(chat_id, data) -> new text for the message whose button was pressed
+    edit: Callable = None              # edit(chat_id, message_id, text)
+    answer: Callable = None            # answer(callback_id, alert_text="")
 
 
 def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
@@ -42,6 +46,8 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
 
     message = update.get("message")
     update_id = update.get("update_id")
+    if isinstance(update.get("callback_query"), dict) and deps.press:
+        return _button(deps, update["callback_query"], update_id)
     if not isinstance(message, dict) or isinstance(update_id, bool) or not isinstance(update_id, int):
         return 200  # not a plain message update: nothing to do
     text = message.get("text")
@@ -79,4 +85,45 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
             log.error("Could not release the update either.")
         return 500
     log.info("Replied to the owner.")
+    return 200
+
+
+def _button(deps: Deps, query: dict, update_id) -> int:
+    """A pressed inline button. Same rules as messages: owner only, private chat, each update once."""
+    sender = query.get("from") if isinstance(query.get("from"), dict) else {}
+    message = query.get("message") if isinstance(query.get("message"), dict) else {}
+    chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+    message_id, data, callback_id = message.get("message_id"), query.get("data"), query.get("id")
+    if not (isinstance(update_id, int) and isinstance(message_id, int) and isinstance(data, str)
+            and isinstance(callback_id, str)):
+        return 200
+    if not auth.should_handle(sender.get("id"), chat.get("type", ""), deps.owner_id):
+        log.info("Ignored a button press from a non-owner or a non-private chat.")
+        return 200
+    try:
+        if not deps.store.claim_update(update_id):
+            return 200
+    except Exception as exc:
+        log.error("Could not record the update (%s: %s); asking Telegram to retry.", type(exc).__name__, exc)
+        return 500
+
+    text, alert = None, ""
+    try:
+        text = deps.press(chat["id"], data)
+    except Exception as exc:  # keep the buttons, so the owner can press again
+        log.error("Handling a button failed (%s: %s).", type(exc).__name__, exc)
+        alert = BUTTON_FAILED
+    try:
+        deps.answer(callback_id, alert)
+    except Exception as exc:  # only the spinner: not worth failing the request
+        log.error("Answering the button failed (%s).", type(exc).__name__)
+    if text is not None:
+        try:
+            deps.edit(chat["id"], message_id, text)
+        except Exception as exc:
+            log.error("Editing the message failed (%s: %s).", type(exc).__name__, exc)
+            try:
+                deps.send(chat["id"], text)
+            except Exception:
+                log.error("Could not send the button result either.")
     return 200

@@ -8,6 +8,7 @@ A model failure gets an honest message and is not retried automatically, because
 import logging
 
 from core import commands
+from services.supabase_rest import StoreError
 
 log = logging.getLogger("agent.chat")
 
@@ -41,6 +42,9 @@ RESET_FAILED = "نتونستم حافظه رو پاک کنم (دیتابیس د�
 WEB_OFF = "جستجوی وب خاموشه: TAVILY_API_KEYS رو توی ورسل بذار و Redeploy کن."
 WEB_USAGE = "سؤالت رو بنویس. مثال:\n/web آخرین نسخه‌ی پایتون چیه؟"
 MAX_WEB_QUERY_CHARS = 400
+TASKS_OFF = "کارها در دسترس نیست."
+TASKS_FAILED = "نتونستم لیست کارها رو بخونم. /selftest رو بزن. علت: {reason}"
+TASKS_UNAVAILABLE = "\n\n⚠️ بخش کارها الان در دسترس نیست (/selftest رو بزن)؛ چیزی ثبت نشد."
 MAX_REPLY_CHARS = 3900  # Telegram's limit is 4096
 MEMORY_ANSWER_CHARS = 3000  # long agent/duo answers are stored shortened, so the history cannot blow up the context
 AGENT_OFF = ("ایجنت خاموشه: GITHUB_TOKEN و GITHUB_REPOS رو توی ورسل بذار "
@@ -51,9 +55,10 @@ AGENT_USAGE = "یه هدف بنویس. مثال:\n/agent ساختار ریپو �
 class Responder:
     def __init__(self, llm, memory, usage, *, model_name: str, key_count: int, daily_limit: int,
                  history_messages: int, max_output_tokens: int, daily_warn: int = 0, max_input_chars: int = 4000,
-                 agent=None, selftest=None, duo=None, web=None):
+                 agent=None, selftest=None, duo=None, web=None, assistant=None):
         self.llm, self.memory, self.usage, self.agent = llm, memory, usage, agent
         self.selftest, self.duo, self.web = selftest, duo, web
+        self.assistant = assistant
         self.model_name, self.key_count = model_name, key_count
         self.daily_limit, self.daily_warn = daily_limit, daily_warn
         self.history_messages = history_messages
@@ -72,6 +77,8 @@ class Responder:
             return self._run_agent(chat_id, text)
         if cmd == "/duo":
             return self._run_duo(chat_id, text)
+        if cmd == "/tasks":
+            return self._tasks(chat_id)
         if cmd == "/web":
             return self._run_web(chat_id, text)
         if cmd == "/rtl":
@@ -135,6 +142,15 @@ class Responder:
         parts = text.strip().split(maxsplit=1)
         return parts[1] if len(parts) > 1 and parts[1].strip() else RTL_USAGE
 
+    def _tasks(self, chat_id: int) -> str:
+        if self.assistant is None:
+            return TASKS_OFF
+        try:
+            return self.assistant.listing(chat_id)
+        except Exception as exc:
+            log.error("Could not list tasks (%s: %s)", type(exc).__name__, exc)
+            return TASKS_FAILED.format(reason=str(exc)[:MAX_REASON_CHARS])
+
     def _run_web(self, chat_id: int, text: str) -> str:
         if self.web is None:
             return WEB_OFF
@@ -191,7 +207,7 @@ class Responder:
                 log.error("Could not save the agent exchange (%s: %s)", type(exc).__name__, exc)
         return self._with_warning(result.text, count)
 
-    def _ask_model(self, chat_id: int, text: str) -> str:
+    def _ask_model(self, chat_id: int, text: str):
         count, early = self._gate(chat_id, text)
         if early:
             return early
@@ -202,6 +218,27 @@ class Responder:
         except Exception as exc:  # answer without history rather than not at all
             memory_ok = False
             log.error("Could not read memory (%s: %s)", type(exc).__name__, exc)
+
+        notice = ""
+        if self.assistant is not None:
+            try:
+                reply, remembered = self.assistant.handle(chat_id, text, history)
+            except StoreError as exc:  # no task table or database down: plain chat still works
+                log.error("Tasks unavailable (%s: %s)", type(exc).__name__, exc)
+                notice = TASKS_UNAVAILABLE
+            except Exception as exc:
+                log.error("Model call failed (%s: %s)", type(exc).__name__, exc)
+                return MODEL_DOWN.format(reason=str(exc)[:MAX_REASON_CHARS])
+            else:
+                if memory_ok:
+                    try:
+                        self.memory.append_pair(chat_id, text, remembered[:MEMORY_ANSWER_CHARS])
+                    except Exception as exc:
+                        log.error("Could not save the exchange (%s: %s)", type(exc).__name__, exc)
+                if isinstance(reply, str):
+                    return self._with_warning(reply, count)
+                warning = self._with_warning("", count).strip()
+                return reply + [warning] if warning else reply
 
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history, {"role": "user", "content": text}]
         try:
@@ -217,4 +254,4 @@ class Responder:
             except Exception as exc:
                 log.error("Could not save the exchange (%s: %s)", type(exc).__name__, exc)
 
-        return self._with_warning(reply, count)
+        return self._with_warning(reply + notice, count)

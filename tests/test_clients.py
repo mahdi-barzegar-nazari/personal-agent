@@ -61,7 +61,7 @@ def test_telegram_set_webhook_payload(monkeypatch):
         monkeypatch.setattr(telegram_api, "API", stub.url)
         telegram_api.set_webhook("t", "https://x.vercel.app/api/webhook", "sec" * 8)
         payload = json.loads(stub.requests[0][3])
-        assert payload["secret_token"] == "sec" * 8 and payload["allowed_updates"] == ["message"]
+        assert payload["secret_token"] == "sec" * 8 and payload["allowed_updates"] == ["message", "callback_query"]
         assert payload["drop_pending_updates"] is True
     finally:
         stub.close()

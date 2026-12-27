@@ -145,3 +145,35 @@ def send_formatted(token: str, chat_id: int, text: str) -> None:
                 raise  # nothing was delivered: let the caller retry
             log.error("Part %d of %d could not be sent (%s)", index + 1, len(parts), exc)
             break
+
+
+def _html_or_plain(text: str, deliver) -> None:
+    """deliver(rendered_text, parse_mode). For short messages that must stay one message (buttons, edits)."""
+    normal = normalize(text)
+    try:
+        deliver(render(normal, True), "HTML")
+    except telegram_api.TelegramError as exc:
+        if "parse" not in str(exc).lower():
+            raise
+        deliver(render(normal, False), None)
+
+
+def send_reply(token: str, chat_id: int, reply) -> None:
+    """A string, or a list of strings and Outgoing (text with buttons). Raises only if nothing was delivered, so a
+    retry by Telegram cannot send the first messages twice."""
+    for index, item in enumerate(reply if isinstance(reply, list) else [reply]):
+        try:
+            if isinstance(item, str):
+                send_formatted(token, chat_id, item)
+            else:
+                _html_or_plain(item.text, lambda body, mode, item=item: telegram_api.send_message(
+                    token, chat_id, body, parse_mode=mode, buttons=item.buttons))
+        except telegram_api.TelegramError as exc:
+            if index == 0:
+                raise
+            log.error("Message %d of the reply could not be sent (%s)", index + 1, exc)
+            break
+
+
+def edit_formatted(token: str, chat_id: int, message_id: int, text: str) -> None:
+    _html_or_plain(text, lambda body, mode: telegram_api.edit_message(token, chat_id, message_id, body, parse_mode=mode))

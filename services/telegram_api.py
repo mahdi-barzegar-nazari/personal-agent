@@ -37,18 +37,40 @@ def call(token: str, method: str, payload: dict, timeout: float = 10):
     return body.get("result")
 
 
-def send_message(token: str, chat_id: int, text: str, parse_mode=None) -> None:
+def _keyboard(buttons) -> dict:
+    return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in buttons]]}
+
+
+def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=None) -> None:
     payload = {"chat_id": chat_id, "text": text}
     if parse_mode:
         payload["parse_mode"] = parse_mode
+    if buttons:
+        payload["reply_markup"] = _keyboard(buttons)
     call(token, "sendMessage", payload)
+
+
+def edit_message(token: str, chat_id: int, message_id: int, text: str, parse_mode=None) -> None:
+    """Replaces the text; without reply_markup Telegram also removes the buttons."""
+    payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+    call(token, "editMessageText", payload)
+
+
+def answer_callback(token: str, callback_id: str, text: str = "") -> None:
+    """Stops the spinner on the pressed button; a non-empty text is shown as an alert."""
+    payload = {"callback_query_id": callback_id}
+    if text:
+        payload.update(text=text, show_alert=True)
+    call(token, "answerCallbackQuery", payload)
 
 
 def set_webhook(token: str, url: str, secret: str):
     return call(token, "setWebhook", {
         "url": url,
         "secret_token": secret,
-        "allowed_updates": ["message"],
+        "allowed_updates": ["message", "callback_query"],
         "drop_pending_updates": True,
     })
 

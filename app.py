@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import Settings  # noqa: E402
 from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
+from core.assistant import TaskAssistant  # noqa: E402
 from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
 from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT, Duo  # noqa: E402
@@ -26,6 +27,7 @@ from services.llm import GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
 from services.store import SupabaseStore  # noqa: E402
 from services.supabase_rest import RestClient  # noqa: E402
+from services.tasks import TaskStore  # noqa: E402
 from services.tavily import TavilyClient  # noqa: E402
 from utils.log import setup_logging  # noqa: E402
 
@@ -69,13 +71,16 @@ def _build_deps():
         evidence=EvidenceBuilder(duo_reader, settings.github_repos[0]) if duo_reader else None,
         max_rounds=settings.duo_max_rounds, notify=notify,
     )
+    tasks = TaskStore(rest)
+    assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
-                        webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token))
+                        webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
+                        tasks=tasks)
     web = None
     if settings.tavily_keys:
         web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
     responder = Responder(
-        llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web,
+        llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web, assistant=assistant,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
@@ -84,8 +89,12 @@ def _build_deps():
         owner_id=settings.owner_id,
         webhook_secret=settings.webhook_secret,
         store=store,
-        send=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
+        send=lambda chat_id, reply: telegram_format.send_reply(settings.telegram_token, chat_id, reply),
         respond=responder.respond,
+        press=assistant.press,
+        edit=lambda chat_id, message_id, text: telegram_format.edit_formatted(
+            settings.telegram_token, chat_id, message_id, text),
+        answer=lambda callback_id, alert="": telegram_api.answer_callback(settings.telegram_token, callback_id, alert),
     )
     return deps, []
 
