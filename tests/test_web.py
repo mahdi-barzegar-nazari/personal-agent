@@ -5,7 +5,7 @@ import pytest
 
 from config import Settings
 from core import chat
-from core.web import CUT, PER_SOURCE_CHARS, TRUNCATED, WebSearch
+from core.web import WIDENED, drop_stale_years, search_options, CUT, PER_SOURCE_CHARS, TRUNCATED, WebSearch
 from services.tavily import SearchError, TavilyClient
 from tests.fakes import FakeMemory, FakeUsage, ScriptedLLM, StubServer
 from tests.test_chat import make
@@ -18,8 +18,9 @@ class FakeSearch:
     def __init__(self, results=None, fail=None):
         self.results, self.fail, self.queries = [dict(RESULT)] if results is None else results, fail, []
 
-    def search(self, query):
+    def search(self, query, **options):
         self.queries.append(query)
+        self.options = options
         if self.fail:
             raise self.fail
         return self.results, []
@@ -37,8 +38,9 @@ def test_client_sends_one_basic_search_and_keeps_only_web_links():
         assert failures == []
         method, path, headers, body = server.requests[0]
         assert method == "POST" and path == "/search" and headers["Authorization"] == "Bearer " + "k" * 20
-        assert json.loads(body) == {"query": "سؤال", "search_depth": "basic", "max_results": 5}
-        assert found == [{"title": "Title one", "url": "https://example.com/a", "content": "fact"}]
+        assert json.loads(body) == {"query": "سؤال", "search_depth": "basic", "max_results": 5,
+                                    "include_published_date": True}
+        assert found == [{"title": "Title one", "url": "https://example.com/a", "content": "fact", "published": ""}]
     finally:
         server.close()
 
@@ -129,7 +131,7 @@ def test_all_keys_failing_names_each_one_and_a_refused_request_is_not_retried():
 
 def test_a_failed_key_is_shown_under_the_answer():
     class OneBad(FakeSearch):
-        def search(self, query):
+        def search(self, query, **options):
             return self.results, ["کلید 2: HTTP 401"]
 
     out = WebSearch(OneBad(), ScriptedLLM([model("q"), model()]), max_output_tokens=10).run("س")
@@ -150,3 +152,23 @@ def test_the_question_is_searched_as_is_when_wording_the_query_fails():
         search = FakeSearch()
         out = WebSearch(search, ScriptedLLM([first, model()]), max_output_tokens=10).run("سؤال من")
         assert out.ok and search.queries == ["سؤال من"]
+
+
+def test_current_questions_get_date_filters_and_lose_the_models_stale_year():
+    assert search_options("آخرین مصاحبه‌ی ترامپ چیه؟") == {"topic": "news", "time_range": "week"}
+    assert search_options("آخرین نسخه‌ی پایتون") == {"time_range": "month"}
+    assert search_options("قضیه‌ی فیثاغورس") == {}
+    assert drop_stale_years("Trump latest interview 2024", "آخرین مصاحبه", 2026) == "Trump latest interview"
+    assert drop_stale_years("olympics 2024 news", "خبر المپیک ۲۰۲۴", 2026) == "olympics 2024 news"
+
+
+def test_an_empty_filtered_search_is_widened_and_announced():
+    class OnlyUnfiltered(FakeSearch):
+        def search(self, query, **options):
+            self.queries.append(query)
+            return ([] if options else [dict(RESULT, published="Tue, 08 Dec 2026")]), []
+
+    search = OnlyUnfiltered()
+    out = WebSearch(search, ScriptedLLM([model("q"), model()]), max_output_tokens=10).run("آخرین خبر")
+    assert len(search.queries) == 2 and WIDENED in out.text and "2 جستجوی Tavily" in out.text
+    assert "(Tue, 08 Dec 2026)" in out.text

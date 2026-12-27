@@ -32,8 +32,8 @@ class TavilyClient:
         self.keys = [keys] if isinstance(keys, str) else list(keys)
         self.timeout, self.base, self.max_results = timeout, base, max_results
 
-    def search(self, query: str, start=None):
-        """(results, failures). results: [{"title", "url", "content"}], best match first. failures: one short line for
+    def search(self, query: str, start=None, topic=None, time_range=None):
+        """(results, failures). results: [{"title", "url", "content", "published"}], best match first. failures: one short line for
         every key that was tried and did not work, so a dead key does not go unnoticed."""
         if not self.keys:
             raise SearchError("no key")
@@ -42,13 +42,18 @@ class TavilyClient:
         for step in range(len(self.keys)):
             index = (offset + step) % len(self.keys)
             try:
-                return self._search_with(self.keys[index], query), failures
+                return self._search_with(self.keys[index], query, topic, time_range), failures
             except _KeyFailed as exc:
                 failures.append(f"کلید {index + 1}: {exc}")
         raise SearchError("، ".join(sorted(failures)))
 
-    def _search_with(self, key: str, query: str) -> list:
-        payload = {"query": query, "search_depth": "basic", "max_results": self.max_results}
+    def _search_with(self, key: str, query: str, topic=None, time_range=None) -> list:
+        payload = {"query": query, "search_depth": "basic", "max_results": self.max_results,
+                   "include_published_date": True}
+        if topic:
+            payload["topic"] = topic
+        if time_range:
+            payload["time_range"] = time_range
         request = urllib.request.Request(
             f"{self.base}/search", data=json.dumps(payload).encode(), method="POST",
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": USER_AGENT})
@@ -60,7 +65,8 @@ class TavilyClient:
                 url = item.get("url")
                 if isinstance(url, str) and url.startswith(("https://", "http://")) and not any(c.isspace() for c in url):
                     found.append({"title": " ".join(str(item.get("title") or url).split()), "url": url,
-                                  "content": str(item.get("content") or "").strip()})
+                                  "content": str(item.get("content") or "").strip(),
+                                  "published": " ".join(str(item.get("published_date") or "").split())[:40]})
             return found
         except urllib.error.HTTPError as exc:
             hint = _HINTS.get(exc.code)
