@@ -1,7 +1,7 @@
 """The owner's tasks in Supabase. Every change is filtered by chat and current status, so a button pressed twice (or
 an old button) changes nothing the second time."""
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from services.supabase_rest import RestClient, StoreError
 
@@ -47,6 +47,12 @@ class TaskStore:
         """Soonest first, undated last."""
         return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,reminded_at,{DETAILS}&chat_id=eq.{int(chat_id)}&status=eq.open"
                                  f"&order=due.asc.nullslast,id.asc&limit={int(limit)}")
+
+    def pending_tasks(self, chat_id: int) -> list:
+        """Proposals of the last day whose button was not pressed. They are NOT in the list."""
+        since = _utc(datetime.now(timezone.utc) - timedelta(days=1))
+        return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,reminded_at,{DETAILS}&chat_id=eq.{int(chat_id)}"
+                                 f"&status=eq.pending&created_at=gte.{since}&order=id.desc&limit=10")
 
     def confirm(self, chat_id: int, task_id: int):
         rows = self._rows("PATCH", self._match(chat_id, task_id, "pending"), {"status": "open"})

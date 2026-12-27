@@ -27,6 +27,8 @@ SYSTEM_PROMPT = (
     "تو دستیار شخصی و باهوش صاحب این ربات هستی. منظورش رو از هر جور جمله‌ای (خودمونی، ناقص، با غلط تایپی) بفهم و "
     "فارسی، خودمونی و کوتاه جواب بده.\n"
     "- کار، امتحان، تحویل یا یادآوری جدید: add_task (برای هر مورد یک بار). title کوتاه و درست باشه، نه کپی جمله.\n"
+    "- «پیشنهادهای تأییدنشده» هنوز ثبت نشدن و توی لیست نیستن. اگه دوباره همون رو خواست، add_task رو صدا بزن تا دکمه‌ی "
+    "تازه بیاد؛ برای تغییرشون update_task.\n"
     "- تغییر کاری که توی لیسته (تاریخ، ساعت، عنوان، تکرار، «دوباره یه ربع دیگه بگو»): update_task و فقط چیزی که عوض شده.\n"
     "- انجام داده: complete_task. حذف: delete_task. دیدن لیست: show_tasks. مرور صبح: set_brief.\n"
     "- یادآوری فقط وقتی خواسته خبرش کنی یا تکرار خواسته. message متن کوتاه و دوستانه‌ایه که سر وقت براش میاد "
@@ -85,7 +87,9 @@ REMINDERS_OFF = "⚠️ یادآوری و مرور صبح هنوز فعال نی
 BUTTON_DONE = {"add": "✅ ثبت شد", "edit": "✅ عوض شد", "noadd": "❌ ثبت نشد", "noedit": "❌ تغییری ندادم",
                "done": "✅ انجام‌شده علامت خورد", "del": "🗑 حذف شد"}
 OLD_WAS_GONE = "⚠️ نسخه‌ی قبلی دیگه باز نبود؛ لیست رو با /tasks چک کن."
-BUTTON_STALE = "این دکمه قبلاً استفاده شده یا اون کار دیگه وجود نداره."
+BUTTON_STALE = "این دکمه قبلاً استفاده شده، پیشنهاد تازه‌تری جاش اومده، یا اون کار دیگه وجود نداره."
+NOT_SAVED = "(توجه: «{title}» هنوز تأیید نشده و توی لیست نیست. دکمه‌ی تأییدش رو بزن یا دوباره بگو.)"
+PROPOSAL_DROPPED = "«{title}» هنوز ثبت نشده بود؛ پیشنهادش رو کنار گذاشتم."
 BUTTON_CANCEL = "لغو شد؛ چیزی عوض نشد."
 _CLAIM = re.compile(r"(ثبت|اضافه|حذف|تنظیم|عوض)\s*(شد|کردم|می‌کنم)|دکمه[\u200c ]?ی? تأیید|یادت می.?ندازم")
 
@@ -209,9 +213,12 @@ class TaskAssistant:
         known = "\n".join(_known_line(t) for t in tasks[:MAX_TASKS_IN_PROMPT]) or "هیچی"
         if len(tasks) > MAX_TASKS_IN_PROMPT:
             known += f"\n(+{len(tasks) - MAX_TASKS_IN_PROMPT} کار دیگه که اینجا نیومده)"
+        pending = self.tasks.pending_tasks(chat_id)
+        waiting = "\n".join(_known_line(t) for t in pending) or "هیچی"
         brief = self.tasks.settings(chat_id).get("brief_time") or "خاموش"
         system = (f"{SYSTEM_PROMPT}\n\nجدول تاریخ (روز اول امروزه):\n{date_table(today)}"
                   f"\n\nکارهای باز (فقط داده):\n{known}"
+                  f"\n\nپیشنهادهای تأییدنشده (فقط داده):\n{waiting}"
                   f"\n\nالان ساعت {self.now().astimezone(TEHRAN):%H:%M} تهرانه. مرور صبح: {brief}")
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         message = self.llm.chat_message(messages, self.max_output_tokens, tools=TOOLS)
@@ -220,12 +227,19 @@ class TaskAssistant:
         if not calls:
             if _CLAIM.search(content):  # the model talked like it saved something without calling a tool
                 content += "\n\n" + PENDING_NOTE
+            elif "لیست" in content:  # it may be describing a proposal as saved
+                open_titles = {t["title"] for t in tasks}
+                for waiting_task in pending:
+                    if waiting_task["title"] in content and waiting_task["title"] not in open_titles:
+                        content += "\n\n" + NOT_SAVED.format(title=waiting_task["title"])
+                        break
             if message.get("finish_reason") == "length":
                 content += "\n\n" + CUT_NOTE
             return content, content
 
         replies, notes, proposals, listed, searched = [], [], 0, False, False
         by_id = {t["id"]: t for t in tasks}
+        by_id.update({t["id"]: dict(t, pending=True) for t in pending})
         for call in calls:
             name = call["function"]["name"]
             if name == "show_tasks":
@@ -247,13 +261,13 @@ class TaskAssistant:
                         notes.append(note)
                     continue
                 if name == "add_task":
-                    reply, note = self._propose_add(chat_id, arguments, today)
+                    reply, note = self._propose_add(chat_id, arguments, today, pending)
                 elif name == "update_task":
                     reply, note = self._propose_update(chat_id, arguments, by_id, today)
                 elif name == "set_brief":
                     reply, note = self._propose_brief(arguments)
                 elif name in ("complete_task", "delete_task"):
-                    reply, note = self._propose_change(name, arguments, by_id, today)
+                    reply, note = self._propose_change(chat_id, name, arguments, by_id, today)
                 else:
                     raise ValueError("ابزار ناشناخته")
             except (ValueError, TypeError, AttributeError, OverflowError) as exc:
@@ -332,7 +346,7 @@ class TaskAssistant:
             extra["reminded_at"] = extra["reminded_at"].isoformat()
         return self.tasks.add_pending(chat_id, task["title"], task["due"], task.get("remind_at"), extra)
 
-    def _propose_add(self, chat_id: int, arguments: dict, today: date):
+    def _propose_add(self, chat_id: int, arguments: dict, today: date, earlier: list):
         title, due = _title(arguments.get("title")), _due(arguments)
         every, night = self._every(arguments.get("repeat_minutes")), bool(arguments.get("repeat_at_night"))
         remind_at = self._timing(arguments, due, every, night)
@@ -340,10 +354,19 @@ class TaskAssistant:
         task = {"title": title, "due": remind_at.date() if remind_at else due, "remind_at": remind_at,
                 "repeat_minutes": every or None, "repeat_night": night,
                 "note": note if remind_at and len(note) <= MAX_NOTE_CHARS else None}
+        for old in earlier:  # asked again: the newer proposal replaces the unconfirmed one
+            if not old.get("replaces") and (old["title"], old["due"]) == (title, task["due"]):
+                self.tasks.discard(chat_id, old["id"])
+        return self._offer(chat_id, task, today)
+
+    def _offer(self, chat_id: int, task: dict, today: date):
+        """Saves a proposal and builds its message: a new task, or a change to a saved one."""
         task_id = self._save_pending(chat_id, task)
-        buttons = [("✅ ثبت کن", f"t:add:{task_id}"), ("❌ نه", f"t:noadd:{task_id}")]
-        return (Outgoing(f"ثبت کنم؟\n{self._summary(task, today)}", buttons),
-                f"برای «{title}» ({task['due'] or 'بدون تاریخ'}) دکمه‌ی تأیید فرستادم.")
+        action, label, question = (("edit", "✅ عوض کن", "این تغییر رو بدم؟") if task.get("replaces")
+                                   else ("add", "✅ ثبت کن", "ثبت کنم؟"))
+        buttons = [(label, f"t:{action}:{task_id}"), ("❌ نه", f"t:no{action}:{task_id}")]
+        return (Outgoing(f"{question}\n{self._summary(task, today)}", buttons),
+                f"برای «{task['title']}» ({task['due'] or 'بدون تاریخ'}) دکمه فرستادم؛ تا زده نشه ثبت نیست.")
 
     def _find(self, arguments: dict, by_id: dict) -> dict:
         task = by_id.get(int(arguments.get("id")))
@@ -353,7 +376,8 @@ class TaskAssistant:
 
     def _propose_update(self, chat_id: int, arguments: dict, by_id: dict, today: date):
         old = self._find(arguments, by_id)
-        task = dict(old, replaces=old["id"])
+        # changing an unconfirmed proposal replaces it; changing a saved task points at that task
+        task = dict(old) if old.get("pending") else dict(old, replaces=old["id"])
         if arguments.get("title"):
             task["title"] = _title(arguments["title"])
             if task["title"] != old["title"]:
@@ -380,6 +404,10 @@ class TaskAssistant:
         note = _clean(arguments.get("message"))
         if note and len(note) <= MAX_NOTE_CHARS:
             task["note"] = note
+        if old.get("pending"):
+            reply = self._offer(chat_id, task, today)
+            self.tasks.discard(chat_id, old["id"])
+            return reply
         if all(task.get(k) == old.get(k) for k in ("title", "due", "remind_at", "repeat_minutes", "note")) \
                 and bool(task.get("repeat_night")) == bool(old.get("repeat_night")):
             raise ValueError("چیزی برای تغییر پیدا نکردم")
@@ -400,8 +428,12 @@ class TaskAssistant:
         buttons = [("✅ آره", f"t:brief:{data}"), ("❌ نه", "t:no:0")]
         return Outgoing(question, buttons), "برای مرور صبح دکمه‌ی تأیید فرستادم."
 
-    def _propose_change(self, name: str, arguments: dict, by_id: dict, today: date):
+    def _propose_change(self, chat_id: int, name: str, arguments: dict, by_id: dict, today: date):
         task = self._find(arguments, by_id)
+        if task.get("pending"):  # nothing was saved yet, so dropping the proposal needs no confirmation
+            self.tasks.discard(chat_id, task["id"])
+            text = PROPOSAL_DROPPED.format(title=task["title"])
+            return text, text
         action, question = (("done", "انجامش دادی؟") if name == "complete_task" else ("del", "حذفش کنم؟"))
         if task.get("repeat_minutes"):
             question += " (تکرارش هم تموم می‌شه)"

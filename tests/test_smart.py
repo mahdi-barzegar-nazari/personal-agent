@@ -106,6 +106,8 @@ def test_editing_a_row_as_the_database_returns_it():
     def responder(method, path, headers, body):
         if "agent_settings" in path:
             return 200, b"[]"
+        if "status=eq.pending" in path and method == "GET":
+            return 200, b"[]"
         return (200 if method == "GET" else 201), json.dumps([row if method == "GET" else {"id": 2}]).encode()
 
     server = StubServer(responder)
@@ -119,3 +121,39 @@ def test_editing_a_row_as_the_database_returns_it():
         assert saved["reminded_at"].startswith("2026-12-27T09:00:05") and saved["remind_at"] == "2026-12-27T09:00:00Z"
     finally:
         server.close()
+
+
+def propose(tasks, script):
+    made = TaskAssistant(ScriptedLLM(script), tasks, max_output_tokens=10, today=lambda: NOW.date(), now=lambda: NOW)
+    return made, lambda: made.handle(1, "x", [])[0]
+
+
+QUIZ = {"title": "کوییز فیزیک", "due": "2027-01-02", "remind_time": "9:00"}
+
+
+def test_asking_again_before_confirming_gives_a_fresh_button_and_no_duplicate():
+    tasks = TimerTasks()
+    made, send = propose(tasks, [ask(tool_call("add_task", QUIZ)), ask(tool_call("add_task", QUIZ))])
+    first, second = send()[0], send()[0]
+    assert first.buttons != second.buttons and tasks.rows[1]["status"] == "gone"
+    assert "ثبت شد" in made.press(1, second.buttons[0][1])
+    assert [r["status"] for r in tasks.rows.values()].count("open") == 1
+
+
+def test_an_unconfirmed_proposal_can_be_changed_or_dropped():
+    tasks = TimerTasks()
+    made, send = propose(tasks, [ask(tool_call("add_task", QUIZ)),
+                                 ask(tool_call("update_task", {"id": 1, "due": "2027-01-04"}))])
+    send()
+    changed = send()[0]
+    assert changed.buttons[0][1] == "t:add:2" and tasks.rows[1]["status"] == "gone"
+    assert tasks.rows[2]["remind_at"] == datetime(2027, 1, 4, 9, 0, tzinfo=TEHRAN)
+    _, drop = propose(tasks, [ask(tool_call("delete_task", {"id": 2}))])
+    assert "ثبت نشده بود" in drop()[0] and tasks.rows[2]["status"] == "gone"
+
+
+def test_an_unconfirmed_task_described_as_listed_is_corrected():
+    tasks = TimerTasks()
+    _, send = propose(tasks, [ask(tool_call("add_task", QUIZ)), say("«کوییز فیزیک» تو لیستت هست.")])
+    send()
+    assert "هنوز تأیید نشده" in send()

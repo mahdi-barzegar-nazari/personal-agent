@@ -29,6 +29,9 @@ class FakeTasks:
     def settings(self, chat_id):
         return {}
 
+    def pending_tasks(self, chat_id):
+        return [dict(r) for r in self.rows.values() if r["status"] == "pending"]
+
     def add_pending(self, chat_id, title, due, remind_at=None, extra=None):
         number = max(self.rows, default=0) + 1
         self.rows[number] = dict(extra or {}, id=number, title=title, due=due, remind_at=remind_at, status="pending")
