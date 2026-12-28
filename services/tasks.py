@@ -2,6 +2,7 @@
 an old button) changes nothing the second time."""
 import json
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
 
 from services.supabase_rest import RestClient, StoreError
 
@@ -85,7 +86,8 @@ class TaskStore:
         return len(self._rows("DELETE", self._plan(chat_id, plan, "pending")))
 
     def remove_plan(self, chat_id: int, plan: int) -> int:
-        return len(self._rows("DELETE", self._plan(chat_id, plan, "open")))
+        sessions = f"&title=like.{quote('📚')}*"  # the exam itself stays in the list
+        return len(self._rows("DELETE", self._plan(chat_id, plan, "open") + sessions))
 
     # ----- reminders -----
     def due_reminders(self, chat_id: int, now: datetime) -> list:

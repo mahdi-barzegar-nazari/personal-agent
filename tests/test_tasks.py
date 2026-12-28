@@ -78,7 +78,11 @@ class FakeTasks:
         return self._plan_move(plan, "pending", "gone")
 
     def remove_plan(self, chat_id, plan):
-        return self._plan_move(plan, "open", "gone")
+        rows = [r for r in self.rows.values() if r["status"] == "open" and r.get("plan") == plan
+                and r["title"].startswith("📚")]
+        for r in rows:
+            r["status"] = "gone"
+        return len(rows)
 
     def pending_tasks(self, chat_id):
         return [dict(r) for r in self.rows.values() if r["status"] == "pending" and not r.get("plan")]

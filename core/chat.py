@@ -42,6 +42,7 @@ RESET_FAILED = "نتونستم حافظه رو پاک کنم (دیتابیس د�
 WEB_OFF = "جستجوی وب خاموشه: TAVILY_API_KEYS رو توی ورسل بذار و Redeploy کن."
 WEB_USAGE = "سؤالت رو بنویس. مثال:\n/web آخرین نسخه‌ی پایتون چیه؟"
 MAX_WEB_QUERY_CHARS = 400
+BALE_OFF = "بله تنظیم نشده: BALE_BOT_TOKEN رو توی ورسل بذار و دوباره دیپلوی کن."
 TASKS_OFF = "کارها در دسترس نیست."
 TASKS_FAILED = "نتونستم لیست کارها رو بخونم. /selftest رو بزن. علت: {reason}"
 TASKS_UNAVAILABLE = "\n\n⚠️ بخش کارها الان در دسترس نیست (/selftest رو بزن)؛ چیزی ثبت نشد."
@@ -55,10 +56,11 @@ AGENT_USAGE = "یه هدف بنویس. مثال:\n/agent ساختار ریپو �
 class Responder:
     def __init__(self, llm, memory, usage, *, model_name: str, key_count: int, daily_limit: int,
                  history_messages: int, max_output_tokens: int, daily_warn: int = 0, max_input_chars: int = 4000,
-                 agent=None, selftest=None, duo=None, web=None, assistant=None):
+                 agent=None, selftest=None, duo=None, web=None, assistant=None,
+                 bale_setup=None):
         self.llm, self.memory, self.usage, self.agent = llm, memory, usage, agent
         self.selftest, self.duo, self.web = selftest, duo, web
-        self.assistant = assistant
+        self.assistant, self.bale_setup = assistant, bale_setup
         self.model_name, self.key_count = model_name, key_count
         self.daily_limit, self.daily_warn = daily_limit, daily_warn
         self.history_messages = history_messages
@@ -77,6 +79,8 @@ class Responder:
             return self._run_agent(chat_id, text)
         if cmd == "/duo":
             return self._run_duo(chat_id, text)
+        if cmd == "/bale_setup":
+            return self.bale_setup() if self.bale_setup else BALE_OFF
         if cmd == "/tasks":
             return self._tasks(chat_id)
         if cmd == "/web":

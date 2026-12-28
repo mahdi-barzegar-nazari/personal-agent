@@ -3,8 +3,10 @@
 POST (any path)  -> Telegram webhook, protected by the secret header.
 GET  (any path)  -> config health check: names of missing settings only, never values.
 """
+import hmac
 import json
 import logging
+from urllib.parse import parse_qs
 import os
 import sys
 
@@ -14,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import Settings  # noqa: E402
 from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
+from core import bale_door  # noqa: E402
 from core.assistant import TaskAssistant  # noqa: E402
 from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
@@ -22,7 +25,7 @@ from core.evidence import EvidenceBuilder  # noqa: E402
 from core.scheduler import Scheduler  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from core.web import WebSearch  # noqa: E402
-from services import telegram_api, telegram_format  # noqa: E402
+from services import bale, telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
 from services.llm import GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
@@ -36,6 +39,53 @@ setup_logging()
 log = logging.getLogger("agent.app")
 
 
+def _delivery(settings):
+    """(progress, broadcast). progress answers where the request came from; broadcast is for what the bot sends on
+    its own (reminders, brief, topics): to Telegram and to Bale, and it counts as sent if either one got it."""
+    def to_bale(reply):
+        bale.send_reply(settings.bale_token, settings.bale_owner, reply)
+
+    bale_ready = bool(settings.bale_token and settings.bale_owner)
+
+    def progress(chat_id, text):
+        if bale_ready and bale_door.from_bale.get():
+            return to_bale(text)
+        telegram_format.send_formatted(settings.telegram_token, chat_id, text)
+
+    def broadcast(chat_id, reply):
+        errors = []
+        ways = [lambda: telegram_format.send_reply(settings.telegram_token, chat_id, reply)]
+        if bale_ready:
+            ways.append(lambda: to_bale(reply))
+        for way in ways:
+            try:
+                way()
+            except Exception as exc:
+                log.error("Could not deliver on one messenger (%s: %s)", type(exc).__name__, exc)
+                errors.append(exc)
+        if len(errors) == len(ways):
+            raise errors[0]
+
+    return progress, broadcast
+
+
+def _bale_deps(settings, store, responder, assistant):
+    """The same assistant behind Bale: replies go to the Bale chat, everything is stored under the Telegram owner."""
+    def answer_message(_, text):
+        return responder.respond(settings.owner_id, text)
+
+    return webhook.Deps(
+        owner_id=settings.bale_owner,
+        webhook_secret=bale.webhook_token(settings.webhook_secret),
+        store=bale_door.BaleStore(store),
+        send=lambda chat_id, reply: bale.send_reply(settings.bale_token, chat_id, reply),
+        respond=answer_message,
+        press=lambda _, data: assistant.press(settings.owner_id, data),
+        edit=lambda chat_id, message_id, text: bale.edit_message(settings.bale_token, chat_id, message_id, text),
+        answer=lambda callback_id, alert="": bale.answer_callback(settings.bale_token, callback_id, alert),
+    )
+
+
 def _build_deps():
     """Returns (deps, problems). deps is None when the configuration is incomplete."""
     settings = Settings.from_env(os.environ)
@@ -46,6 +96,7 @@ def _build_deps():
     llm = GroqClient(settings.groq_keys, settings.groq_models, reasoning_effort=settings.reasoning_effort)
     store = SupabaseStore(settings.supabase_url, settings.supabase_key)
     memory, usage = Memory(rest), Usage(rest)
+    progress, broadcast = _delivery(settings)
     reader = GitHubReader(settings.github_token, settings.github_repos) if settings.agent_enabled else None
     agent = None
     if reader:
@@ -53,10 +104,10 @@ def _build_deps():
             llm, RepoTools(reader),
             max_steps=settings.agent_max_steps, max_output_tokens=settings.max_output_tokens,
             max_request_tokens=settings.request_token_budget,
-            notify=lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text),
+            notify=progress,
         )
     critic_llm = GroqClient(settings.groq_keys, settings.critic_models, reasoning_effort=settings.reasoning_effort)
-    notify = lambda chat_id, text: telegram_format.send_formatted(settings.telegram_token, chat_id, text)  # noqa: E731
+    notify = progress
     # Free tiers limit tokens per minute and per day, so the duo is built to need few model calls: only the coder may
     # explore the repo; the critic gets evidence gathered by code and answers in ONE call; the reviser needs no tools.
     budget = settings.request_token_budget
@@ -76,17 +127,25 @@ def _build_deps():
     if settings.tavily_keys:
         web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
     tasks = TaskStore(rest)
+    bale_setup = bale_check = None
+    if settings.bale_token:
+        bale_setup = lambda: bale_door.setup(  # noqa: E731
+            settings.bale_token, settings.webhook_secret,
+            telegram_api.get_webhook_info(settings.telegram_token).get("url", ""))
+
+        def bale_check():
+            bale.call(settings.bale_token, "getMe", {})
+            return "توکن OK" if settings.bale_owner else "توکن OK، ولی OWNER_BALE_ID تنظیم نشده"
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
                               reminders_on=settings.reminders_enabled, web=web)
-    scheduler = Scheduler(tasks, lambda chat_id, reply: telegram_format.send_reply(
-        settings.telegram_token, chat_id, reply), settings.owner_id, advise=assistant.advise,
+    scheduler = Scheduler(tasks, broadcast, settings.owner_id, advise=assistant.advise,
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
                         tasks=tasks,
-                        timer_owner=settings.owner_id, timer_on=settings.reminders_enabled)
+                        timer_owner=settings.owner_id, timer_on=settings.reminders_enabled, bale_check=bale_check)
     responder = Responder(
-        llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web, assistant=assistant,
+        llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web, assistant=assistant, bale_setup=bale_setup,
         model_name=" → ".join(settings.groq_models), key_count=len(settings.groq_keys), daily_limit=settings.daily_limit,
         daily_warn=settings.daily_warn,
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
@@ -104,6 +163,15 @@ def _build_deps():
             settings.telegram_token, chat_id, message_id, text),
         answer=lambda callback_id, alert="": telegram_api.answer_callback(settings.telegram_token, callback_id, alert),
     )
+    if settings.bale_token and settings.bale_owner:
+        deps.bale = _bale_deps(settings, store, responder, assistant)
+    elif settings.bale_token:
+        def hello(body):
+            ids = bale_door.sender_id_of(body)
+            if ids:
+                bale.send_reply(settings.bale_token, ids[0], bale_door.ID_REPLY.format(id=ids[1]))
+        deps.bale_hello = hello
+        deps.webhook_secret_bale = bale.webhook_token(settings.webhook_secret)
     return deps, []
 
 
@@ -117,6 +185,22 @@ def _respond(start_response, status: int, body: bytes = b"", content_type: str =
     start_response(_STATUS.get(status, f"{status} Error"),
                    [("Content-Type", content_type), ("Content-Length", str(len(body)))])
     return [body]
+
+
+def _handle_bale(deps, body: bytes, token: str) -> int:
+    if deps.bale:
+        context = bale_door.from_bale.set(True)
+        try:
+            return webhook.handle(deps.bale, bale_door.normalize_update(body), token)
+        finally:
+            bale_door.from_bale.reset(context)
+    if deps.bale_hello and hmac.compare_digest(token.encode(), deps.webhook_secret_bale.encode()):
+        try:
+            deps.bale_hello(body)
+        except Exception as exc:
+            log.error("Could not answer on Bale (%s: %s)", type(exc).__name__, exc)
+        return 200
+    return 403
 
 
 def app(environ, start_response):
@@ -149,5 +233,8 @@ def app(environ, start_response):
         status, summary = webhook.handle_tick(deps, tick_header)
         payload = json.dumps(summary).encode() if summary is not None else b""
         return _respond(start_response, status, payload, "application/json")
+    bale_token = parse_qs(environ.get("QUERY_STRING", "")).get("bale", [None])[0]
+    if bale_token is not None:
+        return _respond(start_response, _handle_bale(deps, body, bale_token))
     status = webhook.handle(deps, body, environ.get("HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN"))
     return _respond(start_response, status)

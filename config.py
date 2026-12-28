@@ -61,6 +61,8 @@ class Settings:
     github_repos: tuple = ()  # allow-list, "owner/name"
     agent_max_steps: int = 6
     tavily_keys: tuple = field(default=(), repr=False)  # optional: enables /web
+    bale_token: str = field(default="", repr=False)  # optional: Bale as a second door
+    bale_owner_id: str = ""
     tick_secret: str = field(default="", repr=False)  # optional: enables reminders and the brief
     critic_models: tuple = DEFAULT_CRITIC_MODELS
     duo_max_rounds: int = 2
@@ -86,6 +88,8 @@ class Settings:
             agent_max_steps=_env_int(env, "AGENT_MAX_STEPS", 6, 1, 12),
             tavily_keys=parse_keys(env.get("TAVILY_API_KEYS"), env.get("TAVILY_API_KEY")),
             tick_secret=env.get("TICK_SECRET", "").strip(),
+            bale_token=env.get("BALE_BOT_TOKEN", "").strip(),
+            bale_owner_id=env.get("OWNER_BALE_ID", "").strip(),
             critic_models=parse_keys(env.get("CRITIC_MODEL")) or DEFAULT_CRITIC_MODELS,
             duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 2, 1, 5),
             reasoning_effort=_effort(env.get("REASONING_EFFORT", "")),
@@ -112,6 +116,11 @@ class Settings:
         if any(not _REPO_RE.match(repo) for repo in self.github_repos):
             found.append("GITHUB_REPOS must look like owner/name,owner/name.")
         return found
+
+    @property
+    def bale_owner(self):
+        """The owner's Bale id, or None. A wrong value only closes Bale; it must not stop the whole bot."""
+        return int(self.bale_owner_id) if self.bale_owner_id.isdigit() else None
 
     @property
     def reminders_enabled(self) -> bool:

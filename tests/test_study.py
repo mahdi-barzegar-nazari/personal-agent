@@ -39,7 +39,7 @@ def plan(tasks, at=NOW, **arguments):
 def test_a_plan_is_saved_as_a_whole_only_after_the_button_and_can_be_removed():
     tasks = TimerTasks()
     made, first = plan(tasks)
-    made, proposal = plan(tasks, NOW + timedelta(seconds=1), remind_time="18:00", add_exam=True)  # replaces the unconfirmed one
+    made, proposal = plan(tasks, NOW + timedelta(seconds=1), remind_time="18:00")  # replaces the unconfirmed one
     assert "حد" in proposal.text and "18:00" in proposal.text
     assert made.press(1, first.buttons[0][1]) == BUTTON_STALE
     assert "3 مورد" in made.press(1, proposal.buttons[0][1])
@@ -48,8 +48,8 @@ def test_a_plan_is_saved_as_a_whole_only_after_the_button_and_can_be_removed():
     remove = TaskAssistant(ScriptedLLM([ask(tool_call("delete_plan", {"id": saved[0]["id"]}))]), tasks,
                            max_output_tokens=10, today=lambda: TODAY, now=lambda: NOW)
     question = remove.handle(1, "x", [])[0][0]
-    assert "3 مورد" in remove.press(1, question.buttons[0][1])
-    assert not [r for r in tasks.rows.values() if r["status"] == "open"]
+    assert "2 مورد" in remove.press(1, question.buttons[0][1])
+    assert [r["title"] for r in tasks.rows.values() if r["status"] == "open"] == ["امتحان ریاضی"]
 
 
 def test_a_plan_without_an_exam_date_saves_nothing():

@@ -84,8 +84,7 @@ TOOLS = [
         "exam_due": {"type": "string", "description": "Gregorian YYYY-MM-DD from the table"},
         "exam_due_jalali": {"type": "string", "description": "Jalali YYYY-MM-DD, only for dates beyond the table"},
         "remind_time": {"type": "string", "description": "HH:MM, only if asked to be reminded each session"},
-        "start_today": {"type": "boolean"},
-        "add_exam": {"type": "boolean", "description": "true if the exam itself is not in the open tasks"}},
+        "start_today": {"type": "boolean"}},
           ["subject", "sessions"]),
     _tool("delete_plan", "Propose deleting a whole study plan.",
           {"id": {"type": "integer", "description": "id of any open session of that plan"}}, ["id"]),
@@ -388,7 +387,7 @@ class TaskAssistant:
                 extra["note"] = f"وقت درسه: {title}"
             self.tasks.add_pending(chat_id, title, day, moment, extra)
             lines.append(f"- {jalali.describe(day).split(' (')[0]}: {title.split(': ', 1)[1]}")
-        if arguments.get("add_exam"):
+        if not any(t["due"] == exam and subject in t["title"] and not t.get("plan") for t in self.tasks.open_tasks(chat_id)):
             self.tasks.add_pending(chat_id, f"امتحان {subject}", exam, None, {"plan": plan})
             lines.append("\nخود امتحان هم به لیست اضافه می‌شه.")
         if clock:
@@ -404,9 +403,9 @@ class TaskAssistant:
         task = self._find(arguments, by_id)
         if not task.get("plan"):
             raise ValueError("این کار جزو برنامه‌ی درس نیست")
-        count = sum(1 for t in tasks if t.get("plan") == task["plan"])
+        count = sum(1 for t in tasks if t.get("plan") == task["plan"] and t["title"].startswith("📚"))
         buttons = [("✅ آره", f"t:delplan:{task['plan']}"), ("❌ نه", "t:no:0")]
-        return (Outgoing(f"کل این برنامه حذف بشه؟ ({count} مورد باز)\n{task['title']}", buttons),
+        return (Outgoing(f"کل این برنامه حذف بشه؟ ({count} جلسه؛ خود امتحان می‌مونه)\n{task['title']}", buttons),
                 "برای حذف برنامه دکمه‌ی تأیید فرستادم.")
 
     def _plan_button(self, chat_id: int, action: str, plan: int) -> str:

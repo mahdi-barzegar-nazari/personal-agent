@@ -1,0 +1,58 @@
+"""Bale Bot API: Telegram-shaped, at tapi.bale.ai. Differences that matter here: setWebhook takes only a url (no
+secret header, so the secret travels in the url), and there is no parse_mode, so messages go as plain text.
+
+Errors never contain the request url (it holds the token).
+"""
+import hashlib
+import hmac
+
+from core.outgoing import Outgoing
+from services import telegram_api, telegram_format
+
+API = "https://tapi.bale.ai"
+
+
+def webhook_token(webhook_secret: str) -> str:
+    """The secret part of Bale's webhook url, derived so no extra setting is needed and the Telegram one stays hidden."""
+    return hmac.new(webhook_secret.encode(), b"bale-webhook", hashlib.sha256).hexdigest()[:40]
+
+
+def call(token: str, method: str, payload: dict):
+    return telegram_api.call(token, method, payload, api=API)
+
+
+def _plain(text: str) -> str:
+    return telegram_format.render(text, False)
+
+
+def send_reply(token: str, chat_id: int, reply) -> None:
+    """Like telegram_format.send_reply: raises only if nothing at all was delivered."""
+    delivered = False
+    for item in reply if isinstance(reply, list) else [reply]:
+        buttons = item.buttons if isinstance(item, Outgoing) else None
+        text = item.text if isinstance(item, Outgoing) else item
+        parts = telegram_format.split_message(telegram_format.normalize(text or "…"))
+        for index, part in enumerate(parts):
+            payload = {"chat_id": chat_id, "text": _plain(part)}
+            if buttons and index == len(parts) - 1:
+                payload["reply_markup"] = telegram_api.keyboard(buttons)
+            try:
+                call(token, "sendMessage", payload)
+                delivered = True
+            except telegram_api.TelegramError:
+                if not delivered:
+                    raise
+                return
+
+
+def edit_message(token: str, chat_id: int, message_id: int, text: str) -> None:
+    call(token, "editMessageText", {"chat_id": chat_id, "message_id": message_id,
+                                    "text": _plain(telegram_format.normalize(text)),
+                                    "reply_markup": {"inline_keyboard": []}})
+
+
+def answer_callback(token: str, callback_id: str, text: str = "") -> None:
+    payload = {"callback_query_id": callback_id}
+    if text:
+        payload["text"] = text
+    call(token, "answerCallbackQuery", payload)

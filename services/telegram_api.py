@@ -12,9 +12,9 @@ class TelegramError(Exception):
     pass
 
 
-def call(token: str, method: str, payload: dict, timeout: float = 10):
+def call(token: str, method: str, payload: dict, timeout: float = 10, api: str = None):
     request = urllib.request.Request(
-        f"{API}/bot{token}/{method}",
+        f"{api or API}/bot{token}/{method}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -37,7 +37,7 @@ def call(token: str, method: str, payload: dict, timeout: float = 10):
     return body.get("result")
 
 
-def _keyboard(buttons) -> dict:
+def keyboard(buttons) -> dict:
     return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in buttons]]}
 
 
@@ -46,7 +46,7 @@ def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=N
     if parse_mode:
         payload["parse_mode"] = parse_mode
     if buttons:
-        payload["reply_markup"] = _keyboard(buttons)
+        payload["reply_markup"] = keyboard(buttons)
     call(token, "sendMessage", payload)
 
 

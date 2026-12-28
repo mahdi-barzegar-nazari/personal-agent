@@ -30,6 +30,9 @@ class Deps:
     answer: Callable = None            # answer(callback_id, alert_text="")
     tick: Callable = None              # tick() -> summary; None when reminders are off
     tick_secret: str = ""
+    bale: object = None                # the Deps for requests from Bale, when its token is set
+    bale_hello: Callable = None        # bale_hello(body): only answers with the sender's id until the owner is set
+    webhook_secret_bale: str = ""
 
 
 def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
