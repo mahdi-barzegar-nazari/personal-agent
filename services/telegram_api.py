@@ -37,26 +37,28 @@ def call(token: str, method: str, payload: dict, timeout: float = 10, api: str =
     return body.get("result")
 
 
-def keyboard(buttons, copies=()) -> dict:
-    rows = [[{"text": label, "callback_data": data} for label, data in buttons]] if buttons else []
+def keyboard(buttons, copies=(), more=()) -> dict:
+    rows = [[{"text": label, "callback_data": data} for label, data in row] for row in (buttons, *more) if row]
     copy = [{"text": f"📋 {label}", "copy_text": {"text": text}} for label, text in copies]
     return {"inline_keyboard": rows + [copy[i:i + 2] for i in range(0, len(copy), 2)]}
 
 
-def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=None, copies=None) -> None:
+def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=None, copies=None, rows=None) -> None:
     payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
     if parse_mode:
         payload["parse_mode"] = parse_mode
-    if buttons or copies:
-        payload["reply_markup"] = keyboard(buttons or [], copies or [])
+    if buttons or copies or rows:
+        payload["reply_markup"] = keyboard(buttons or [], copies or [], rows or [])
     call(token, "sendMessage", payload)
 
 
-def edit_message(token: str, chat_id: int, message_id: int, text: str, parse_mode=None) -> None:
+def edit_message(token: str, chat_id: int, message_id: int, text: str, parse_mode=None, markup=None) -> None:
     """Replaces the text; without reply_markup Telegram also removes the buttons."""
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
     if parse_mode:
         payload["parse_mode"] = parse_mode
+    if markup:
+        payload["reply_markup"] = markup
     call(token, "editMessageText", payload)
 
 

@@ -10,7 +10,7 @@ TASKS = "agent_tasks"
 SETTINGS = "agent_settings"
 TOPICS = "agent_topics"
 RETURN = "return=representation"
-DETAILS = "note,repeat_minutes,repeat_night,replaces,plan"
+DETAILS = "note,repeat_minutes,repeat_night,replaces,plan,send_to"
 
 
 def _utc(moment: datetime) -> str:
@@ -111,7 +111,7 @@ class TaskStore:
     # ----- settings (one row per chat) -----
     def settings(self, chat_id: int) -> dict:
         status, text = self.rest.request(
-            "GET", f"/{SETTINGS}?select=brief_time,last_brief,last_tick&chat_id=eq.{int(chat_id)}", prefer=None)
+            "GET", f"/{SETTINGS}?select=brief_time,last_brief,last_tick,send_once,send_repeat,send_brief,last_door&chat_id=eq.{int(chat_id)}", prefer=None)
         if status != 200:
             raise StoreError(f"HTTP {status}: {text}")
         try:
@@ -125,6 +125,16 @@ class TaskStore:
                                          prefer="resolution=merge-duplicates,return=minimal")
         if status not in (200, 201, 204):
             raise StoreError(f"HTTP {status}: {text}")
+
+    def set_delivery(self, chat_id: int, kind: str, value: str) -> None:
+        self._save_settings(chat_id, {f"send_{kind}": value})
+
+    def set_last_door(self, chat_id: int, door: str) -> None:
+        self._save_settings(chat_id, {"last_door": door})
+
+    def set_send_to(self, chat_id: int, task_id: int, door: str):
+        rows = self._rows("PATCH", self._match(chat_id, task_id, "open"), {"send_to": door})
+        return rows[0] if rows else None
 
     def touch_tick(self, chat_id: int, now: datetime) -> None:
         self._save_settings(chat_id, {"last_tick": _utc(now)})

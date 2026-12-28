@@ -59,7 +59,7 @@ def test_a_repeating_reminder_moves_on_and_offers_to_stop():
     task = {"id": 1, "title": "آب", "note": "وقت آبه", "due": NOW.date(), "status": "open",
             "remind_at": NOW, "repeat_minutes": 120}
     tasks, sent = TimerTasks([task]), []
-    timer = Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW)
+    timer = Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW)
     assert timer.run()["reminders"] == 1 and timer.run()["reminders"] == 0
     assert tasks.rows[1]["remind_at"] == NOW + timedelta(hours=2)
     assert sent[0][0].text == "⏰ وقت آبه" and sent[0][0].buttons[0][1] == "t:del:1"
@@ -89,7 +89,7 @@ def test_the_brief_carries_advice_and_survives_without_it():
     for script, expected in (([say("اول کوییز رو بخون.")], True), ([RuntimeError("429")], False)):
         made = TaskAssistant(ScriptedLLM(script), None, max_output_tokens=10)
         tasks, sent = TimerTasks([quiz()], brief="13:00"), []
-        Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW, advise=made.advise).run()
+        Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW, advise=made.advise).run()
         assert ("اول کوییز" in sent[0]) == expected and "کوییز —" in sent[0]
 
 

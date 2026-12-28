@@ -84,6 +84,14 @@ class Responder:
             return self._run_duo(chat_id, text)
         if cmd == "/bale_setup":
             return self.bale_setup() if self.bale_setup else BALE_OFF
+        if cmd == "/delivery":
+            if self.assistant is None:
+                return TASKS_OFF
+            try:
+                return [self.assistant.delivery_panel(chat_id)]
+            except Exception as exc:
+                log.error("Could not show the delivery settings (%s: %s)", type(exc).__name__, exc)
+                return TASKS_FAILED.format(reason=str(exc)[:MAX_REASON_CHARS])
         if cmd == "/tasks":
             return self._tasks(chat_id)
         if cmd == "/web":

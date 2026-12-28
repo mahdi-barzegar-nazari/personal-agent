@@ -7,7 +7,7 @@ sending fails the claim is undone and the next tick tries again.
 import logging
 from datetime import datetime, timezone
 
-from core import repeat
+from core import delivery, repeat
 from core.assistant import list_text
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
@@ -40,11 +40,13 @@ class Scheduler:
 
     def _reminders(self, now: datetime) -> int:
         sent = 0
+        settings = None
         for task in self.tasks.due_reminders(self.owner_id, now.astimezone(timezone.utc)):
-            sent += self._remind(task, now)
+            settings = settings if settings is not None else self.tasks.settings(self.owner_id)
+            sent += self._remind(task, now, settings)
         return sent
 
-    def _remind(self, task: dict, now: datetime) -> int:
+    def _remind(self, task: dict, now: datetime, settings: dict) -> int:
         at, every = task["remind_at"].astimezone(TEHRAN), task.get("repeat_minutes")
         if every:
             following = repeat.next_time(at, every, bool(task.get("repeat_night")), now)
@@ -59,7 +61,8 @@ class Scheduler:
         if (now - at).total_seconds() > LATE_MINUTES * 60:
             text += f"\n(دیر رسید؛ قرار بود {at:%H:%M} بیاد)"
         try:
-            self.send(self.owner_id, [Outgoing(text, [button])])
+            target = delivery.resolve("repeat" if every else "once", claimed.get("send_to"), settings)
+            self.send(self.owner_id, [Outgoing(text, [button])], target)
             return 1
         except Exception as exc:
             log.error("Could not send a reminder (%s: %s)", type(exc).__name__, exc)
@@ -74,8 +77,10 @@ class Scheduler:
 
     def _topic(self, now: datetime) -> bool:
         try:
-            if not self._in_brief_window(self.tasks.settings(self.owner_id).get("brief_time"), now):
+            settings = self.tasks.settings(self.owner_id)
+            if not self._in_brief_window(settings.get("brief_time"), now):
                 return False
+            target = delivery.resolve("brief", None, settings)
             today = now.date()
             for topic in self.tasks.topics(self.owner_id):
                 if topic["last_sent"] and topic["last_sent"] >= today:
@@ -85,11 +90,11 @@ class Scheduler:
                 # claimed for today whatever happens: retrying every minute would burn search credits
                 try:
                     message, links = self.news(topic)
-                    self.send(self.owner_id, message)
+                    self.send(self.owner_id, message, target)
                     self.remember(self.owner_id, topic, links)
                 except Exception as exc:
                     log.error("No news for a topic (%s: %s)", type(exc).__name__, exc)
-                    self.send(self.owner_id, f"⚠️ خبر «{topic['title']}» امروز آماده نشد. بگو «خبر موضوع‌هام» تا دوباره امتحان کنم.")
+                    self.send(self.owner_id, f"⚠️ خبر «{topic['title']}» امروز آماده نشد. بگو «خبر موضوع‌هام» تا دوباره امتحان کنم.", target)
                 return True
         except Exception as exc:
             log.error("Topics failed on this tick (%s: %s)", type(exc).__name__, exc)
@@ -108,7 +113,8 @@ class Scheduler:
             tasks = self.tasks.open_tasks(self.owner_id)
             body = list_text(tasks, today) if tasks else NOTHING_TODAY
             advice = self.advise(body) if tasks and self.advise else ""
-            self.send(self.owner_id, "☀️ صبح بخیر\n\n" + (f"{advice}\n\n{body}" if advice else body))
+            self.send(self.owner_id, "☀️ صبح بخیر\n\n" + (f"{advice}\n\n{body}" if advice else body),
+                      delivery.resolve("brief", None, settings))
             return True
         except Exception as exc:
             log.error("Could not send the morning brief (%s: %s)", type(exc).__name__, exc)

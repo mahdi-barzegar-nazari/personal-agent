@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import Settings  # noqa: E402
 from core import webhook  # noqa: E402
 from core.agent import Agent  # noqa: E402
-from core import bale_door  # noqa: E402
+from core import bale_door, delivery  # noqa: E402
 from core.assistant import TaskAssistant  # noqa: E402
 from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
@@ -52,27 +52,24 @@ def _delivery(settings):
             return to_bale(text)
         telegram_format.send_formatted(settings.telegram_token, chat_id, text)
 
-    def broadcast(chat_id, reply):
-        errors = []
-        ways = [lambda: telegram_format.send_reply(settings.telegram_token, chat_id, reply)]
+    def broadcast(chat_id, reply, target="both"):
+        senders = {"telegram": lambda: telegram_format.send_reply(settings.telegram_token, chat_id, reply)}
         if bale_ready:
-            ways.append(lambda: to_bale(reply))
-        for way in ways:
-            try:
-                way()
-            except Exception as exc:
-                log.error("Could not deliver on one messenger (%s: %s)", type(exc).__name__, exc)
-                errors.append(exc)
-        if len(errors) == len(ways):
-            raise errors[0]
+            senders["bale"] = lambda: to_bale(reply)
+        delivery.deliver(target, senders)
 
     return progress, broadcast
 
 
-def _bale_deps(settings, store, responder, assistant):
+def _bale_deps(settings, store, responder, assistant, came_from):
     """The same assistant behind Bale: replies go to the Bale chat, everything is stored under the Telegram owner."""
     def answer_message(_, text):
+        came_from("bale")
         return responder.respond(settings.owner_id, text)
+
+    def press(_, data):
+        came_from("bale")
+        return assistant.press(settings.owner_id, data)
 
     return webhook.Deps(
         owner_id=settings.bale_owner,
@@ -80,7 +77,7 @@ def _bale_deps(settings, store, responder, assistant):
         store=bale_door.BaleStore(store),
         send=lambda chat_id, reply: bale.send_reply(settings.bale_token, chat_id, reply),
         respond=answer_message,
-        press=lambda _, data: assistant.press(settings.owner_id, data),
+        press=press,
         edit=lambda chat_id, message_id, text: bale.edit_message(settings.bale_token, chat_id, message_id, text),
         answer=lambda callback_id, alert="": bale.answer_callback(settings.bale_token, callback_id, alert),
     )
@@ -137,7 +134,27 @@ def _build_deps():
             bale.call(settings.bale_token, "getMe", {})
             return "توکن OK" if settings.bale_owner else "توکن OK، ولی OWNER_BALE_ID تنظیم نشده"
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
-                              reminders_on=settings.reminders_enabled, web=web)
+                              reminders_on=settings.reminders_enabled, web=web,
+                              bale_ready=bool(settings.bale_token and settings.bale_owner),
+                              door=lambda: "bale" if bale_door.from_bale.get() else "telegram")
+
+    two_doors = bool(settings.bale_token and settings.bale_owner)
+
+    def came_from(door):
+        """Remembered for "send it where I was last"; only matters once there are two doors."""
+        if two_doors:
+            try:
+                tasks.set_last_door(settings.owner_id, door)
+            except Exception as exc:
+                log.error("Could not remember the last messenger (%s: %s)", type(exc).__name__, exc)
+
+    def telegram_message(chat_id, text):
+        came_from("telegram")
+        return responder.respond(chat_id, text)
+
+    def telegram_press(chat_id, data):
+        came_from("telegram")
+        return assistant.press(chat_id, data)
     scheduler = Scheduler(tasks, broadcast, settings.owner_id, advise=assistant.advise,
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
@@ -155,8 +172,9 @@ def _build_deps():
         webhook_secret=settings.webhook_secret,
         store=store,
         send=lambda chat_id, reply: telegram_format.send_reply(settings.telegram_token, chat_id, reply),
-        respond=responder.respond,
-        press=assistant.press,
+        # with only one messenger there is no "where was I last" to remember
+        respond=telegram_message if two_doors else responder.respond,
+        press=telegram_press if two_doors else assistant.press,
         tick=scheduler.run if settings.reminders_enabled else None,
         tick_secret=settings.tick_secret,
         edit=lambda chat_id, message_id, text: telegram_format.edit_formatted(
@@ -164,7 +182,7 @@ def _build_deps():
         answer=lambda callback_id, alert="": telegram_api.answer_callback(settings.telegram_token, callback_id, alert),
     )
     if settings.bale_token and settings.bale_owner:
-        deps.bale = _bale_deps(settings, store, responder, assistant)
+        deps.bale = _bale_deps(settings, store, responder, assistant, came_from)
     elif settings.bale_token:
         def hello(body):
             ids = bale_door.sender_id_of(body)

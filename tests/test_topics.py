@@ -64,7 +64,7 @@ def test_one_topic_per_tick_after_the_brief_only_new_links_and_no_retry_storm():
         made, proposal = follow(tasks, title)
         made.press(1, proposal.buttons[0][1])
     sent = []
-    timer = Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW, news=made.topic_news,
+    timer = Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW, news=made.topic_news,
                       remember=made.remember_links)
     assert [timer.run()["topic"] for _ in range(4)] == [False, True, True, False]
     assert "صبح بخیر" in sent[0] and "📌 یک" in sent[1] and "📌 دو" in sent[2] and len(sent) == 3
@@ -73,7 +73,7 @@ def test_one_topic_per_tick_after_the_brief_only_new_links_and_no_retry_storm():
 
     tasks.followed[1]["last_sent"] = None
     failing = assistant(tasks, [], Web(fail=True))
-    timer = Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW, news=failing.topic_news,
+    timer = Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW, news=failing.topic_news,
                       remember=failing.remember_links)
     assert timer.run()["topic"] and "آماده نشد" in sent[-1] and not timer.run()["topic"]
 

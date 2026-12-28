@@ -101,11 +101,11 @@ def row(remind_at):
 def test_a_reminder_is_sent_once_and_retried_after_a_failed_send():
     tasks, sent = TimerTasks([row(NOW - timedelta(minutes=1))]), []
 
-    def fail(chat_id, reply):
+    def fail(chat_id, reply, target=None):
         raise RuntimeError("telegram down")
 
     assert Scheduler(tasks, fail, OWNER, now=lambda: NOW).run()["reminders"] == 0
-    timer = Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW)
+    timer = Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW)
     assert timer.run()["reminders"] == 1 and timer.run()["reminders"] == 0
     assert isinstance(sent[0][0], Outgoing) and sent[0][0].buttons == [("✅ انجام شد", "t:done:1")]
     assert "دیر رسید" not in sent[0][0].text
@@ -114,11 +114,11 @@ def test_a_reminder_is_sent_once_and_retried_after_a_failed_send():
 def test_the_brief_goes_out_once_a_day_inside_its_window():
     sent = []
     tasks = TimerTasks(brief="13:00")
-    timer = Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW)
+    timer = Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW)
     assert timer.run()["brief"] and not timer.run()["brief"] and "صبح بخیر" in sent[0]
     for wanted in ("15:00", "08:00", None):  # not yet, long past, off
         tasks = TimerTasks(brief=wanted)
-        assert not Scheduler(tasks, lambda c, r: sent.append(r), OWNER, now=lambda: NOW).run()["brief"]
+        assert not Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW).run()["brief"]
     assert len(sent) == 1
 
 

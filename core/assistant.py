@@ -9,7 +9,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from core import repeat, study
+from core import delivery, repeat, study
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
 from services.supabase_rest import StoreError
@@ -44,6 +44,7 @@ SYSTEM_PROMPT = (
     "- برنامه‌ی درس یا امتحان: study_plan. اگه تاریخ امتحان یا سرفصل‌ها معلوم نیست، اول بپرس؛ اگه گفت خودت بچین، "
     "مرحله‌های معمول (خوندن مفاهیم، تمرین، نمونه سؤال، مرور آخر) رو جلسه کن. برای عوض کردن برنامه‌ی تأییدنشده دوباره "
     "study_plan بزن. حذف کل برنامه: delete_plan با شماره‌ی یکی از جلسه‌هاش.\n"
+    "- اگه گفت یادآور کجا بیاد (تلگرام، بله، هر دو)، send_to رو بده. برای تنظیم کلیِ محل ارسال: delivery_settings.\n"
     "- «فلان موضوع رو دنبال کن»: follow_topic. قطع دنبال کردن: unfollow_topic. خبرِ موضوع‌های دنبال‌شده همین الان: "
     "topic_news.\n"
     "- ابزارهای تغییر فقط پیشنهاد می‌دن و تأیید با دکمه است. هیچ‌وقت ننویس که چیزی رو ثبت، عوض یا حذف کردی.\n"
@@ -67,6 +68,7 @@ _WHEN = {
     "repeat_minutes": {"type": "integer", "description": "interval between repeats; 0 stops repeating"},
     "repeat_at_night": {"type": "boolean", "description": "true only if asked to repeat during the night too"},
     "message": {"type": "string", "description": "friendly Persian reminder text"},
+    "send_to": {"type": "string", "enum": ["telegram", "bale", "both"], "description": "only if the owner said where"},
 }
 TOOLS = [
     _tool("add_task", "Propose a new task, exam, deadline or reminder.", {"title": {"type": "string"}, **_WHEN},
@@ -76,6 +78,7 @@ TOOLS = [
     _tool("complete_task", "Propose marking an open task as done.", {"id": {"type": "integer"}}, ["id"]),
     _tool("delete_task", "Propose deleting an open task.", {"id": {"type": "integer"}}, ["id"]),
     _tool("show_tasks", "Show the list of open tasks.", {}),
+    _tool("delivery_settings", "Show where reminders and the brief are sent (Telegram/Bale), with buttons to change.", {}),
     _tool("set_brief", "Propose turning the daily morning brief on at a time, or off.",
           {"time": {"type": "string", "description": "HH:MM 24h Tehran, or off"}}, ["time"]),
     _tool("study_plan", "Propose study sessions before an exam; the code puts them on days.", {
@@ -228,9 +231,11 @@ def _known_line(task: dict) -> str:
 
 class TaskAssistant:
     def __init__(self, llm, tasks, *, max_output_tokens: int, today=today_tehran, reminders_on=True,
-                 now=lambda: datetime.now(TEHRAN), web=None):
+                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram"):
         self.llm, self.tasks, self.max_output_tokens, self.today = llm, tasks, max_output_tokens, today
         self.reminders_on, self.now, self.web = reminders_on, now, web
+        self.bale_ready, self.door = bale_ready, door
+        self._settings = {}
 
     def listing(self, chat_id: int) -> str:
         text, topics = list_text(self.tasks.open_tasks(chat_id), self.today()), self._topics(chat_id)
@@ -270,7 +275,8 @@ class TaskAssistant:
             known += f"\n(+{len(tasks) - MAX_TASKS_IN_PROMPT} کار دیگه که اینجا نیومده)"
         pending = self.tasks.pending_tasks(chat_id)
         waiting = "\n".join(_known_line(t) for t in pending) or "هیچی"
-        brief = self.tasks.settings(chat_id).get("brief_time") or "خاموش"
+        self._settings = self.tasks.settings(chat_id)
+        brief = self._settings.get("brief_time") or "خاموش"
         system = (f"{SYSTEM_PROMPT}\n\nجدول تاریخ (روز اول امروزه):\n{date_table(today)}"
                   f"\n\nکارهای باز (فقط داده):\n{known}"
                   f"\n\nپیشنهادهای تأییدنشده (فقط داده):\n{waiting}"
@@ -300,6 +306,10 @@ class TaskAssistant:
         by_id.update({t["id"]: dict(t, pending=True) for t in pending})
         for call in calls:
             name = call["function"]["name"]
+            if name == "delivery_settings":
+                replies.append(self.delivery_panel(chat_id))
+                notes.append("تنظیم محل ارسال رو نشون دادم.")
+                continue
             if name == "show_tasks":
                 if not listed:
                     listed = True
@@ -516,12 +526,20 @@ class TaskAssistant:
             lines.append(f"🔁 {repeat.describe(task['repeat_minutes'], bool(task.get('repeat_night')))}")
         if task.get("remind_at") and task.get("note"):
             lines.append(f"💬 {task['note']}")
+        if task.get("remind_at") and self.bale_ready:
+            kind = "repeat" if task.get("repeat_minutes") else "once"
+            where = task.get("send_to") or delivery.chosen(kind, self._settings)
+            lines.append(f"📨 {delivery.LABELS[where]}")
         if task.get("remind_at") and not self.reminders_on:
             lines.append(REMINDERS_OFF)
         return "\n".join(lines)
 
     def _save_pending(self, chat_id: int, task: dict) -> int:
-        extra = {key: task[key] for key in ("note", "repeat_minutes", "replaces", "reminded_at") if task.get(key)}
+        kind = "repeat" if task.get("repeat_minutes") else "once"
+        if task.get("remind_at") and not task.get("send_to") and delivery.chosen(kind, self._settings) == "origin":
+            task["send_to"] = self.door()  # "where I saved it" is only known now
+        extra = {key: task[key] for key in ("note", "repeat_minutes", "replaces", "reminded_at", "send_to")
+                 if task.get(key)}
         if task.get("repeat_night"):
             extra["repeat_night"] = True
         if "reminded_at" in extra:
@@ -535,7 +553,8 @@ class TaskAssistant:
         note = _clean(arguments.get("message"))
         task = {"title": title, "due": remind_at.date() if remind_at else due, "remind_at": remind_at,
                 "repeat_minutes": every or None, "repeat_night": night,
-                "note": note if remind_at and len(note) <= MAX_NOTE_CHARS else None}
+                "note": note if remind_at and len(note) <= MAX_NOTE_CHARS else None,
+                "send_to": self._send_to(arguments)}
         for old in earlier:  # asked again: the newer proposal replaces the unconfirmed one
             if not old.get("replaces") and (old["title"], old["due"]) == (title, task["due"]):
                 self.tasks.discard(chat_id, old["id"])
@@ -547,8 +566,16 @@ class TaskAssistant:
         action, label, question = (("edit", "✅ عوض کن", "این تغییر رو بدم؟") if task.get("replaces")
                                    else ("add", "✅ ثبت کن", "ثبت کنم؟"))
         buttons = [(label, f"t:{action}:{task_id}"), ("❌ نه", f"t:no{action}:{task_id}")]
-        return (Outgoing(f"{question}\n{self._summary(task, today)}", buttons),
+        rows = []
+        if self.bale_ready and task.get("remind_at"):  # confirm and pick the place in one press
+            rows = [[("✅ فقط تلگرام", f"t:{action}tg:{task_id}"), ("✅ فقط بله", f"t:{action}bale:{task_id}")]]
+        return (Outgoing(f"{question}\n{self._summary(task, today)}", buttons, rows=rows),
                 f"برای «{task['title']}» ({task['due'] or 'بدون تاریخ'}) دکمه فرستادم؛ تا زده نشه ثبت نیست.")
+
+    @staticmethod
+    def _send_to(arguments: dict):
+        value = arguments.get("send_to")
+        return value if value in ("telegram", "bale", "both") else None
 
     def _find(self, arguments: dict, by_id: dict) -> dict:
         task = by_id.get(int(arguments.get("id")))
@@ -590,7 +617,9 @@ class TaskAssistant:
             reply = self._offer(chat_id, task, today)
             self.tasks.discard(chat_id, old["id"])
             return reply
-        if all(task.get(k) == old.get(k) for k in ("title", "due", "remind_at", "repeat_minutes", "note")) \
+        if self._send_to(arguments):
+            task["send_to"] = self._send_to(arguments)
+        if all(task.get(k) == old.get(k) for k in ("title", "due", "remind_at", "repeat_minutes", "note", "send_to")) \
                 and bool(task.get("repeat_night")) == bool(old.get("repeat_night")):
             raise ValueError("چیزی برای تغییر پیدا نکردم")
         task_id = self._save_pending(chat_id, task)
@@ -622,6 +651,20 @@ class TaskAssistant:
         buttons = [("✅ آره", f"t:{action}:{task['id']}"), ("❌ نه", f"t:no:{task['id']}")]
         return Outgoing(f"{question}\n{task_line(task, today)}", buttons), f"برای «{task['title']}» دکمه‌ی تأیید فرستادم."
 
+    # ----- where to send -----
+    def delivery_panel(self, chat_id: int):
+        if not self.bale_ready:
+            return "بله هنوز وصل نیست؛ همه‌چیز به تلگرام می‌ره."
+        settings = self.tasks.settings(chat_id)
+        lines = ["📨 کجا بفرستم؟ (هر دکمه رو بزنی، گزینه عوض می‌شه)", ""]
+        rows = []
+        for kind, (name, _) in delivery.KINDS.items():
+            value = delivery.LABELS[delivery.chosen(kind, settings)]
+            lines.append(f"- {name}: {value}")
+            rows.append([(f"{name}: {value}", f"t:send:{kind}")])
+        lines += ["", "«فقط تلگرام» موقع قطعی اینترنت بین‌الملل بهت نمی‌رسه."]
+        return Outgoing("\n".join(lines), rows=rows)
+
     # ----- buttons -----
     def _set_brief(self, chat_id: int, data: str) -> str:
         if data == "off":
@@ -644,8 +687,20 @@ class TaskAssistant:
             row, done = self.tasks.remove_topic(chat_id, topic_id), "🗑 دیگه دنبالش نمی‌کنم"
         return f"{done}\n{row['title']}" if row else BUTTON_STALE
 
-    def press(self, chat_id: int, data: str) -> str:
-        """A button was pressed: returns the text that replaces the proposal. No model is involved."""
+    def press(self, chat_id: int, data: str):
+        """A button was pressed: returns what replaces the message. No model is involved."""
+        setting = re.fullmatch(r"t:send:(once|repeat|brief)", data or "")
+        if setting:
+            kind = setting[1]
+            self.tasks.set_delivery(chat_id, kind, delivery.following(kind, self.tasks.settings(chat_id)))
+            return self.delivery_panel(chat_id)
+        placed = re.fullmatch(r"t:(add|edit)(tg|bale):(\d{1,18})", data or "")
+        if placed:
+            text = self.press(chat_id, f"t:{placed[1]}:{placed[3]}")
+            door = "telegram" if placed[2] == "tg" else "bale"
+            if text == BUTTON_STALE or self.tasks.set_send_to(chat_id, int(placed[3]), door) is None:
+                return text
+            return f"{text}\n📨 {delivery.LABELS[door]}"
         brief = re.fullmatch(r"t:brief:(off|[0-2]\d[0-5]\d)", data or "")
         if brief:
             return self._set_brief(chat_id, brief[1])

@@ -173,7 +173,7 @@ def send_reply(token: str, chat_id: int, reply) -> None:
             else:
                 def deliver(body, mode, copies, item=item):
                     telegram_api.send_message(token, chat_id, body, parse_mode=mode, buttons=item.buttons,
-                                              copies=copies)
+                                              copies=copies, rows=item.rows)
 
                 try:
                     _html_or_plain(item.text, lambda body, mode: deliver(body, mode, item.copies))
@@ -188,5 +188,10 @@ def send_reply(token: str, chat_id: int, reply) -> None:
             break
 
 
-def edit_formatted(token: str, chat_id: int, message_id: int, text: str) -> None:
-    _html_or_plain(text, lambda body, mode: telegram_api.edit_message(token, chat_id, message_id, body, parse_mode=mode))
+def edit_formatted(token: str, chat_id: int, message_id: int, reply) -> None:
+    """reply: a string (the buttons disappear) or an Outgoing (its buttons stay)."""
+    text, markup = reply, None
+    if not isinstance(reply, str):
+        text, markup = reply.text, telegram_api.keyboard(reply.buttons, reply.copies, reply.rows)
+    _html_or_plain(text, lambda body, mode: telegram_api.edit_message(
+        token, chat_id, message_id, body, parse_mode=mode, markup=markup))

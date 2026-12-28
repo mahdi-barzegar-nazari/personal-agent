@@ -7,3 +7,4 @@ class Outgoing:
     text: str
     buttons: list = field(default_factory=list)  # one row: [(label, callback data), ...]
     copies: list = field(default_factory=list)   # copy-to-clipboard buttons: [(label, text), ...], two per row
+    rows: list = field(default_factory=list)     # more rows of callback buttons, under the first one

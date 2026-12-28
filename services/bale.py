@@ -22,7 +22,8 @@ def call(token: str, method: str, payload: dict):
 
 
 def _plain(text: str) -> str:
-    return telegram_format.render(text, False)
+    # Bale does not link a command glued to the invisible right-to-left mark that starts each line
+    return telegram_format.render(text, False).replace("\u200f/", "\u200f /")
 
 
 def send_reply(token: str, chat_id: int, reply) -> None:
@@ -31,12 +32,13 @@ def send_reply(token: str, chat_id: int, reply) -> None:
     for item in reply if isinstance(reply, list) else [reply]:
         buttons = item.buttons if isinstance(item, Outgoing) else None
         copies = item.copies if isinstance(item, Outgoing) else None
+        rows = item.rows if isinstance(item, Outgoing) else None
         text = item.text if isinstance(item, Outgoing) else item
         parts = telegram_format.split_message(telegram_format.normalize(text or "…"))
         for index, part in enumerate(parts):
             payload = {"chat_id": chat_id, "text": _plain(part)}
-            if (buttons or copies) and index == len(parts) - 1:
-                payload["reply_markup"] = telegram_api.keyboard(buttons, copies)
+            if (buttons or copies or rows) and index == len(parts) - 1:
+                payload["reply_markup"] = telegram_api.keyboard(buttons, copies or [], rows or [])
             try:
                 try:
                     call(token, "sendMessage", payload)
@@ -52,10 +54,12 @@ def send_reply(token: str, chat_id: int, reply) -> None:
                 return
 
 
-def edit_message(token: str, chat_id: int, message_id: int, text: str) -> None:
+def edit_message(token: str, chat_id: int, message_id: int, reply) -> None:
+    text, markup = reply, {"inline_keyboard": []}
+    if isinstance(reply, Outgoing):
+        text, markup = reply.text, telegram_api.keyboard(reply.buttons, reply.copies, reply.rows)
     call(token, "editMessageText", {"chat_id": chat_id, "message_id": message_id,
-                                    "text": _plain(telegram_format.normalize(text)),
-                                    "reply_markup": {"inline_keyboard": []}})
+                                    "text": _plain(telegram_format.normalize(text)), "reply_markup": markup})
 
 
 def answer_callback(token: str, callback_id: str, text: str = "") -> None:
