@@ -101,6 +101,7 @@ TOOLS = [
           ["question"]),
 ]
 EMPTY_LIST = "هیچ کار بازی نداری."
+LIST_HINT = "لیست: /tasks"  # a tappable command in both messengers
 PENDING_NOTE = "(توجه: هنوز چیزی ثبت یا عوض نشده.)"
 BAD_PROPOSAL = "یه مورد رو درست نفهمیدم ({why}). دوباره و واضح‌تر بگو."
 TOO_MANY = "فقط {n} مورد اول رو آماده کردم؛ بقیه رو توی پیام بعدی بفرست."
@@ -718,4 +719,4 @@ class TaskAssistant:
         # the new version is saved first, so a failure here can leave a duplicate but never lose the task
         if action == "edit" and task.get("replaces") and self.tasks.remove(chat_id, task["replaces"]) is None:
             text += f"\n{OLD_WAS_GONE}"
-        return text
+        return f"{text}\n{LIST_HINT}"

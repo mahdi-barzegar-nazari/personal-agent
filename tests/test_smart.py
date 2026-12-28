@@ -62,7 +62,7 @@ def test_a_repeating_reminder_moves_on_and_offers_to_stop():
     timer = Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW)
     assert timer.run()["reminders"] == 1 and timer.run()["reminders"] == 0
     assert tasks.rows[1]["remind_at"] == NOW + timedelta(hours=2)
-    assert sent[0][0].text == "⏰ وقت آبه" and sent[0][0].buttons[0][1] == "t:del:1"
+    assert sent[0][0].text == "⏰ وقت آبه\nلیست: /tasks" and sent[0][0].buttons[0][1] == "t:del:1"
 
 
 def test_a_finished_task_still_shows_its_time():

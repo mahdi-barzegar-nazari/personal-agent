@@ -62,7 +62,8 @@ def test_the_place_can_be_picked_while_confirming():
     made = assistant(tasks, tool_call("add_task", REMINDER))
     proposal = made.handle(1, "x", [])[0][0]
     assert "📨 هر دو" in proposal.text and proposal.rows[0][1][1] == "t:addbale:1"
-    assert "فقط بله" in made.press(1, "t:addbale:1")
+    pressed = made.press(1, "t:addbale:1")
+    assert "فقط بله" in pressed and "/tasks" in pressed
     assert tasks.rows[1]["status"] == "open" and tasks.rows[1]["send_to"] == "bale"
 
 

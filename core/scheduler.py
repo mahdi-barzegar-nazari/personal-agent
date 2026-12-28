@@ -8,7 +8,7 @@ import logging
 from datetime import datetime, timezone
 
 from core import delivery, repeat
-from core.assistant import list_text, time_passed
+from core.assistant import LIST_HINT, list_text, time_passed
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
 
@@ -84,7 +84,7 @@ class Scheduler:
             text += f"\n(دیر رسید؛ قرار بود {at:%H:%M} بیاد)"
         try:
             target = delivery.resolve("repeat" if every else "once", claimed.get("send_to"), settings)
-            self.send(self.owner_id, [Outgoing(text, [button])], target)
+            self.send(self.owner_id, [Outgoing(f"{text}\n{LIST_HINT}", [button])], target)
             return 1
         except Exception as exc:
             log.error("Could not send a reminder (%s: %s)", type(exc).__name__, exc)
