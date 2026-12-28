@@ -3,9 +3,9 @@ import io
 import json
 
 import app
-from core import bale_door, webhook
+from core import bale_door, commands, webhook
 from core.outgoing import Outgoing
-from services import bale, telegram_api
+from services import bale, telegram_api, telegram_format
 from tests.fakes import OWNER, SECRET, FakeStore
 
 BALE_OWNER, BALE_CHAT = 555, 555
@@ -112,3 +112,22 @@ def test_a_bale_button_press_is_understood():
                         answer=lambda *a: None)
     assert webhook.handle(deps, bale_door.normalize_update(body), "s") == 200
     assert pressed == ["t:done:1"] and edited == [(5, 2, "ok")]
+
+
+def test_help_has_copy_buttons_and_the_text_still_arrives_if_they_are_refused(monkeypatch):
+    sent = []
+
+    def fake(token, method, payload, timeout=10, api=None):
+        sent.append(json.loads(json.dumps(payload)))
+        if "reply_markup" in payload:
+            raise telegram_api.TelegramError("sendMessage failed: HTTP 400")
+
+    monkeypatch.setattr(telegram_api, "call", fake)
+    help_message = [Outgoing(commands.HELP, copies=list(commands.EXAMPLES))]
+    for send in (bale.send_reply, telegram_format.send_reply):
+        sent.clear()
+        send("t", 1, help_message)
+        rows = sent[0]["reply_markup"]["inline_keyboard"]
+        assert rows[0][0]["copy_text"] == {"text": commands.EXAMPLES[0][1]} and len(rows[0]) == 2
+        assert "reply_markup" not in sent[-1] and "/tasks" in sent[-1]["text"]
+    assert all(1 <= len(text) <= 256 for _, text in commands.EXAMPLES)

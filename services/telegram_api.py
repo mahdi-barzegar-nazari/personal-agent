@@ -37,16 +37,18 @@ def call(token: str, method: str, payload: dict, timeout: float = 10, api: str =
     return body.get("result")
 
 
-def keyboard(buttons) -> dict:
-    return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in buttons]]}
+def keyboard(buttons, copies=()) -> dict:
+    rows = [[{"text": label, "callback_data": data} for label, data in buttons]] if buttons else []
+    copy = [{"text": f"📋 {label}", "copy_text": {"text": text}} for label, text in copies]
+    return {"inline_keyboard": rows + [copy[i:i + 2] for i in range(0, len(copy), 2)]}
 
 
-def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=None) -> None:
+def send_message(token: str, chat_id: int, text: str, parse_mode=None, buttons=None, copies=None) -> None:
     payload = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
     if parse_mode:
         payload["parse_mode"] = parse_mode
-    if buttons:
-        payload["reply_markup"] = keyboard(buttons)
+    if buttons or copies:
+        payload["reply_markup"] = keyboard(buttons or [], copies or [])
     call(token, "sendMessage", payload)
 
 

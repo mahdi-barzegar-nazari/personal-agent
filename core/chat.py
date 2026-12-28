@@ -8,6 +8,7 @@ A model failure gets an honest message and is not retried automatically, because
 import logging
 
 from core import commands
+from core.outgoing import Outgoing
 from services.supabase_rest import StoreError
 
 log = logging.getLogger("agent.chat")
@@ -69,6 +70,8 @@ class Responder:
     def respond(self, chat_id: int, text: str) -> str:
         cmd = commands.command_name(text)
         simple = commands.reply_for(text)
+        if cmd in ("/start", "/help"):
+            return [Outgoing(simple, copies=list(commands.EXAMPLES))]
         if simple is not None:
             return simple
         if cmd == "/status":

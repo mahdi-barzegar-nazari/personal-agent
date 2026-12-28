@@ -27,7 +27,7 @@ class FakeAgent:
 def test_simple_commands_never_touch_the_model_or_counter():
     r, llm, _, usage = make()
     assert r.respond(1, "/ping") == "pong"
-    assert "/reset" in r.respond(1, "/help")
+    assert "/reset" in r.respond(1, "/help")[0].text
     assert r.respond(1, "/nope") == chat.commands.UNKNOWN
     assert llm.calls == [] and usage.n == 0
 
@@ -182,7 +182,7 @@ def test_selftest_command_and_plain_chat_honesty_rules():
     r2, *_ = make()
     assert r2.respond(1, "/selftest") == chat.SELFTEST_OFF
     assert "/agent" in chat.SYSTEM_PROMPT and "گفتگوی قبلی" in chat.SYSTEM_PROMPT
-    assert "/selftest" in r.respond(1, "/help")
+    assert "/selftest" in r.respond(1, "/help")[0].text
 
 
 def test_duo_command_runs_counts_usage_and_remembers_only_the_final_draft():

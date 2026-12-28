@@ -171,8 +171,16 @@ def send_reply(token: str, chat_id: int, reply) -> None:
             if isinstance(item, str):
                 send_formatted(token, chat_id, item)
             else:
-                _html_or_plain(item.text, lambda body, mode, item=item: telegram_api.send_message(
-                    token, chat_id, body, parse_mode=mode, buttons=item.buttons))
+                def deliver(body, mode, copies, item=item):
+                    telegram_api.send_message(token, chat_id, body, parse_mode=mode, buttons=item.buttons,
+                                              copies=copies)
+
+                try:
+                    _html_or_plain(item.text, lambda body, mode: deliver(body, mode, item.copies))
+                except telegram_api.TelegramError:
+                    if not item.copies:
+                        raise
+                    _html_or_plain(item.text, lambda body, mode: deliver(body, mode, None))  # text matters more
         except telegram_api.TelegramError as exc:
             if index == 0:
                 raise

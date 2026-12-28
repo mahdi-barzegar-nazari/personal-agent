@@ -30,14 +30,21 @@ def send_reply(token: str, chat_id: int, reply) -> None:
     delivered = False
     for item in reply if isinstance(reply, list) else [reply]:
         buttons = item.buttons if isinstance(item, Outgoing) else None
+        copies = item.copies if isinstance(item, Outgoing) else None
         text = item.text if isinstance(item, Outgoing) else item
         parts = telegram_format.split_message(telegram_format.normalize(text or "…"))
         for index, part in enumerate(parts):
             payload = {"chat_id": chat_id, "text": _plain(part)}
-            if buttons and index == len(parts) - 1:
-                payload["reply_markup"] = telegram_api.keyboard(buttons)
+            if (buttons or copies) and index == len(parts) - 1:
+                payload["reply_markup"] = telegram_api.keyboard(buttons, copies)
             try:
-                call(token, "sendMessage", payload)
+                try:
+                    call(token, "sendMessage", payload)
+                except telegram_api.TelegramError:
+                    if not copies or "reply_markup" not in payload:
+                        raise
+                    del payload["reply_markup"]  # an older Bale may refuse copy buttons: the text matters more
+                    call(token, "sendMessage", payload)
                 delivered = True
             except telegram_api.TelegramError:
                 if not delivered:
