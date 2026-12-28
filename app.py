@@ -79,7 +79,8 @@ def _build_deps():
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
                               reminders_on=settings.reminders_enabled, web=web)
     scheduler = Scheduler(tasks, lambda chat_id, reply: telegram_format.send_reply(
-        settings.telegram_token, chat_id, reply), settings.owner_id, advise=assistant.advise)
+        settings.telegram_token, chat_id, reply), settings.owner_id, advise=assistant.advise,
+                          news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
                         tasks=tasks,

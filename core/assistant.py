@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from core import repeat
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
+from services.supabase_rest import StoreError
 from utils import jalali
 
 log = logging.getLogger("agent.assistant")
@@ -22,6 +23,8 @@ MAX_QUESTION_CHARS = 400
 MAX_PROPOSALS = 5
 MAX_TASKS_IN_PROMPT = 40
 TABLE_DAYS = 14
+MAX_TOPICS = 3  # each one is a search and a model call every morning
+MAX_SEEN = 100
 
 SYSTEM_PROMPT = (
     "تو دستیار شخصی و باهوش صاحب این ربات هستی. منظورش رو از هر جور جمله‌ای (خودمونی، ناقص، با غلط تایپی) بفهم و "
@@ -37,6 +40,9 @@ SYSTEM_PROMPT = (
     "- سؤالی که اطلاعات تازه می‌خواد (خبر، قیمت، نسخه، نتیجه، هر چیزی که ممکنه عوض شده باشه): web_search با یک سؤال "
     "کامل و مستقل. از حافظه جواب نده.\n"
     "- گپ، توضیح و سؤال‌های همیشگی: بدون ابزار جواب بده.\n"
+    "- خبرهای توی گفتگوی قبلی کهنه‌ان؛ برای هر سؤال تازه‌ی خبری دوباره web_search بزن.\n"
+    "- «فلان موضوع رو دنبال کن»: follow_topic. قطع دنبال کردن: unfollow_topic. خبرِ موضوع‌های دنبال‌شده همین الان: "
+    "topic_news.\n"
     "- ابزارهای تغییر فقط پیشنهاد می‌دن و تأیید با دکمه است. هیچ‌وقت ننویس که چیزی رو ثبت، عوض یا حذف کردی.\n"
     "- اگه معلوم نیست منظورش کدوم کاره یا چیز مهمی کمه، ابزار صدا نزن و کوتاه بپرس.\n"
     "- تاریخ رو از جدول پایین بردار، حساب نکن. برای تاریخ شمسی دورتر due_jalali بده (مثل 1405-11-20). تاریخ نساز.\n"
@@ -69,6 +75,11 @@ TOOLS = [
     _tool("show_tasks", "Show the list of open tasks.", {}),
     _tool("set_brief", "Propose turning the daily morning brief on at a time, or off.",
           {"time": {"type": "string", "description": "HH:MM 24h Tehran, or off"}}, ["time"]),
+    _tool("follow_topic", "Propose following a topic; its new items come with the morning brief.",
+          {"title": {"type": "string", "description": "short Persian name"},
+           "query": {"type": "string", "description": "English news search query"}}, ["title", "query"]),
+    _tool("unfollow_topic", "Propose to stop following a topic.", {"id": {"type": "integer"}}, ["id"]),
+    _tool("topic_news", "Show the new items of a followed topic now.", {"id": {"type": "integer"}}),
     _tool("web_search", "Search the web for fresh information and answer with sources.",
           {"question": {"type": "string", "description": "the full question, understandable on its own"}},
           ["question"]),
@@ -84,6 +95,12 @@ TOO_MANY = "فقط {n} مورد اول رو آماده کردم؛ بقیه رو 
 CUT_NOTE = "⚠️ جواب به سقف طول رسید و ممکنه ناقص باشه."
 SEARCH_OFF = "جستجوی وب خاموشه: TAVILY_API_KEYS تنظیم نشده."
 REMINDERS_OFF = "⚠️ یادآوری و مرور صبح هنوز فعال نیست (TICK_SECRET تنظیم نشده)."
+TOPIC_LIMIT = "حداکثر {n} موضوع رو می‌تونم دنبال کنم. اول یکی رو بردار."
+TOPIC_EXISTS = "«{title}» رو از قبل دنبال می‌کنی."
+TOPICS_UNAVAILABLE = "دنبال کردن موضوع در دسترس نیست (/selftest رو بزن)."
+NO_TOPICS = "هنوز موضوعی رو دنبال نمی‌کنی."
+NOTHING_NEW = "خبر تازه‌ای نبود."
+BRIEF_IS_OFF = "مرور صبح خاموشه؛ بگو ساعت چند بفرستمش تا خبر این موضوع هم بیاد."
 BUTTON_DONE = {"add": "✅ ثبت شد", "edit": "✅ عوض شد", "noadd": "❌ ثبت نشد", "noedit": "❌ تغییری ندادم",
                "done": "✅ انجام‌شده علامت خورد", "del": "🗑 حذف شد"}
 OLD_WAS_GONE = "⚠️ نسخه‌ی قبلی دیگه باز نبود؛ لیست رو با /tasks چک کن."
@@ -91,7 +108,16 @@ BUTTON_STALE = "این دکمه قبلاً استفاده شده، پیشنها�
 NOT_SAVED = "(توجه: «{title}» هنوز تأیید نشده و توی لیست نیست. دکمه‌ی تأییدش رو بزن یا دوباره بگو.)"
 PROPOSAL_DROPPED = "«{title}» هنوز ثبت نشده بود؛ پیشنهادش رو کنار گذاشتم."
 BUTTON_CANCEL = "لغو شد؛ چیزی عوض نشد."
-_CLAIM = re.compile(r"(ثبت|اضافه|حذف|تنظیم|عوض)\s*(شد|کردم|می‌کنم)|دکمه[\u200c ]?ی? تأیید|یادت می.?ندازم")
+_CLAIM = re.compile(r"(ثبت|اضافه|حذف|تنظیم|عوض)\s*(شد|کردم|می‌کنم)|دکمه[\u200c ]?ی? تأیید|یادت می.?ندازم|دنبال(?:ش)? می.?کنم")
+# A question about the news is searched by CODE: asked to choose, the model once rewrote an old answer from memory
+# and added details of its own.
+_NEWS_ASK = re.compile(r"چه خبر\s+از\s+\S|\S\s+چه خبر|اخبار|آخرین خبر|خبر(?:های|ای)?[\u200c ]*(?:جدید|تازه|روز|مهم)")
+_NOT_NEWS = re.compile(r"خبرم|خبرش|خبر بده|خودت|سلام|خوبی|دیگه|کار|امتحان|لیست|یادآور|دنبال|اون|همون|همین")
+MAX_NEWS_QUESTION = 200
+
+
+def is_news_question(text: str) -> bool:
+    return len(text) <= MAX_NEWS_QUESTION and bool(_NEWS_ASK.search(text)) and not _NOT_NEWS.search(text)
 
 
 def today_tehran() -> date:
@@ -192,7 +218,18 @@ class TaskAssistant:
         self.reminders_on, self.now, self.web = reminders_on, now, web
 
     def listing(self, chat_id: int) -> str:
-        return list_text(self.tasks.open_tasks(chat_id), self.today())
+        text, topics = list_text(self.tasks.open_tasks(chat_id), self.today()), self._topics(chat_id)
+        if topics:
+            text += "\n\n**📌 دنبال می‌کنی**\n" + "\n".join(f"- {t['title']}" for t in topics)
+        return text
+
+    def _topics(self, chat_id: int):
+        """Followed topics, or None when they cannot be read (tasks keep working without them)."""
+        try:
+            return self.tasks.topics(chat_id)
+        except StoreError as exc:
+            log.error("Topics unavailable (%s: %s)", type(exc).__name__, exc)
+            return None
 
     def advise(self, listing: str) -> str:
         """A few friendly lines for the morning brief; empty when the model cannot give a complete answer."""
@@ -208,6 +245,9 @@ class TaskAssistant:
     def handle(self, chat_id: int, text: str, history: list):
         """(reply, memory_text). reply is a string or a list of strings and Outgoing messages. Raises when the model
         or the database fails; nothing has been confirmed at that point."""
+        if self.web is not None and is_news_question(text):
+            result = self.web.run(text)
+            return [result.text], result.answer or result.text
         today = self.today()
         tasks = self.tasks.open_tasks(chat_id)
         known = "\n".join(_known_line(t) for t in tasks[:MAX_TASKS_IN_PROMPT]) or "هیچی"
@@ -220,6 +260,9 @@ class TaskAssistant:
                   f"\n\nکارهای باز (فقط داده):\n{known}"
                   f"\n\nپیشنهادهای تأییدنشده (فقط داده):\n{waiting}"
                   f"\n\nالان ساعت {self.now().astimezone(TEHRAN):%H:%M} تهرانه. مرور صبح: {brief}")
+        topics = self._topics(chat_id)
+        if topics:
+            system += "\n\nموضوع‌های دنبال‌شده (شماره‌ی موضوع):\n" + "\n".join(f"#{t['id']} {t['title']}" for t in topics)
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         message = self.llm.chat_message(messages, self.max_output_tokens, tools=TOOLS)
 
@@ -260,7 +303,18 @@ class TaskAssistant:
                         replies.append(reply)
                         notes.append(note)
                     continue
-                if name == "add_task":
+                if name == "topic_news":
+                    if not searched:
+                        searched = True
+                        reply, note = self._topic_now(chat_id, arguments, topics)
+                        replies.append(reply)
+                        notes.append(note)
+                    continue
+                if name == "follow_topic":
+                    reply, note = self._propose_follow(chat_id, arguments, topics)
+                elif name == "unfollow_topic":
+                    reply, note = self._propose_unfollow(arguments, topics)
+                elif name == "add_task":
                     reply, note = self._propose_add(chat_id, arguments, today, pending)
                 elif name == "update_task":
                     reply, note = self._propose_update(chat_id, arguments, by_id, today)
@@ -289,6 +343,63 @@ class TaskAssistant:
             raise ValueError("سؤال برای جستجو خیلی بلنده")
         result = self.web.run(question)
         return result.text, result.answer or result.text
+
+    # ----- topics -----
+    def _propose_follow(self, chat_id: int, arguments: dict, topics):
+        if topics is None:
+            return TOPICS_UNAVAILABLE, TOPICS_UNAVAILABLE
+        title, query = _title(arguments.get("title")), _clean(arguments.get("query"))
+        if not query or len(query) > MAX_QUESTION_CHARS:
+            raise ValueError("عبارت جستجوی موضوع نامعتبر بود")
+        if any(t["title"] == title for t in topics):
+            return TOPIC_EXISTS.format(title=title), TOPIC_EXISTS.format(title=title)
+        if len(topics) >= MAX_TOPICS:
+            return TOPIC_LIMIT.format(n=MAX_TOPICS), TOPIC_LIMIT.format(n=MAX_TOPICS)
+        topic_id = self.tasks.add_topic_pending(chat_id, title, query)
+        text = f"این موضوع رو دنبال کنم؟\n{title}\n🔎 {query}"
+        if not self.tasks.settings(chat_id).get("brief_time"):
+            text += f"\n{BRIEF_IS_OFF}"
+        if not self.reminders_on:
+            text += f"\n{REMINDERS_OFF}"
+        buttons = [("✅ دنبال کن", f"t:topic:{topic_id}"), ("❌ نه", f"t:notopic:{topic_id}")]
+        return Outgoing(text, buttons), f"برای دنبال کردن «{title}» دکمه فرستادم؛ تا زده نشه فعال نیست."
+
+    def _pick_topic(self, arguments: dict, topics: list) -> dict:
+        if arguments.get("id") is None:
+            return topics[0]
+        for topic in topics:
+            if topic["id"] == int(arguments["id"]):
+                return topic
+        raise ValueError("این موضوع توی لیست دنبال‌شده‌ها نیست")
+
+    def _propose_unfollow(self, arguments: dict, topics):
+        if not topics:
+            text = TOPICS_UNAVAILABLE if topics is None else NO_TOPICS
+            return text, text
+        topic = self._pick_topic(arguments, topics)
+        buttons = [("✅ آره", f"t:unfollow:{topic['id']}"), ("❌ نه", "t:no:0")]
+        return (Outgoing(f"دیگه دنبالش نکنم؟\n{topic['title']}", buttons),
+                f"برای برداشتن «{topic['title']}» دکمه‌ی تأیید فرستادم.")
+
+    def topic_news(self, topic: dict):
+        """(message, links to remember) for one followed topic."""
+        text, links = self.web.digest(topic["title"], topic["query"], topic["seen"])
+        return f"📌 {topic['title']}\n{text or NOTHING_NEW}", links
+
+    def remember_links(self, chat_id: int, topic: dict, links: list) -> None:
+        if links:
+            self.tasks.save_seen(chat_id, topic["id"], (links + topic["seen"])[:MAX_SEEN])
+
+    def _topic_now(self, chat_id: int, arguments: dict, topics):
+        if self.web is None:
+            return SEARCH_OFF, SEARCH_OFF
+        if not topics:
+            text = TOPICS_UNAVAILABLE if topics is None else NO_TOPICS
+            return text, text
+        topic = self._pick_topic(arguments, topics)
+        message, links = self.topic_news(topic)
+        self.remember_links(chat_id, topic, links)
+        return message, f"خبر تازه‌ی «{topic['title']}» رو فرستادم."
 
     # ----- proposals -----
     def _timing(self, arguments: dict, due, every: int, night: bool):
@@ -451,11 +562,25 @@ class TaskAssistant:
         self.tasks.set_brief(chat_id, f"{hour:02d}:{minute:02d}", now.date() if passed else None)
         return f"✅ مرور صبح: هر روز {hour:02d}:{minute:02d} ({'از فردا' if passed else 'از امروز'})"
 
+    def _topic_button(self, chat_id: int, action: str, topic_id: int) -> str:
+        if action == "topic":
+            if len(self.tasks.topics(chat_id)) >= MAX_TOPICS:
+                return TOPIC_LIMIT.format(n=MAX_TOPICS)
+            row, done = self.tasks.confirm_topic(chat_id, topic_id), "✅ دنبالش می‌کنم"
+        elif action == "notopic":
+            row, done = self.tasks.discard_topic(chat_id, topic_id), "❌ دنبالش نمی‌کنم"
+        else:
+            row, done = self.tasks.remove_topic(chat_id, topic_id), "🗑 دیگه دنبالش نمی‌کنم"
+        return f"{done}\n{row['title']}" if row else BUTTON_STALE
+
     def press(self, chat_id: int, data: str) -> str:
         """A button was pressed: returns the text that replaces the proposal. No model is involved."""
         brief = re.fullmatch(r"t:brief:(off|[0-2]\d[0-5]\d)", data or "")
         if brief:
             return self._set_brief(chat_id, brief[1])
+        topic = re.fullmatch(r"t:(topic|notopic|unfollow):(\d{1,18})", data or "")
+        if topic:
+            return self._topic_button(chat_id, topic[1], int(topic[2]))
         match = re.fullmatch(r"t:(add|noadd|edit|noedit|done|del|no):(\d{1,18})", data or "")
         if not match:
             return BUTTON_STALE

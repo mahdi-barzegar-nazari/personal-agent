@@ -25,14 +25,18 @@ def _minutes(hhmm: str) -> int:
 
 
 class Scheduler:
-    def __init__(self, tasks, send, owner_id: int, now=lambda: datetime.now(TEHRAN), advise=None):
+    def __init__(self, tasks, send, owner_id: int, now=lambda: datetime.now(TEHRAN), advise=None, news=None,
+                 remember=None):
         self.tasks, self.send, self.owner_id, self.now = tasks, send, owner_id, now
-        self.advise = advise
+        self.advise, self.news, self.remember = advise, news, remember
 
     def run(self) -> dict:
         now = self.now().astimezone(TEHRAN)
         self.tasks.touch_tick(self.owner_id, now.astimezone(timezone.utc))
-        return {"reminders": self._reminders(now), "brief": self._brief(now)}
+        reminders, brief = self._reminders(now), self._brief(now)
+        # one followed topic per tick: it keeps each call short and inside the model's per-minute limit
+        topic = False if brief or not self.news else self._topic(now)
+        return {"reminders": reminders, "brief": brief, "topic": topic}
 
     def _reminders(self, now: datetime) -> int:
         sent = 0
@@ -65,13 +69,38 @@ class Scheduler:
                 self.tasks.release_reminder(self.owner_id, task["id"])
             return 0
 
+    def _in_brief_window(self, wanted, now: datetime) -> bool:
+        return bool(wanted) and 0 <= now.hour * 60 + now.minute - _minutes(wanted) <= BRIEF_WINDOW_MINUTES
+
+    def _topic(self, now: datetime) -> bool:
+        try:
+            if not self._in_brief_window(self.tasks.settings(self.owner_id).get("brief_time"), now):
+                return False
+            today = now.date()
+            for topic in self.tasks.topics(self.owner_id):
+                if topic["last_sent"] and topic["last_sent"] >= today:
+                    continue
+                if not self.tasks.claim_topic(self.owner_id, topic["id"], today):
+                    continue
+                # claimed for today whatever happens: retrying every minute would burn search credits
+                try:
+                    message, links = self.news(topic)
+                    self.send(self.owner_id, message)
+                    self.remember(self.owner_id, topic, links)
+                except Exception as exc:
+                    log.error("No news for a topic (%s: %s)", type(exc).__name__, exc)
+                    self.send(self.owner_id, f"⚠️ خبر «{topic['title']}» امروز آماده نشد. بگو «خبر موضوع‌هام» تا دوباره امتحان کنم.")
+                return True
+        except Exception as exc:
+            log.error("Topics failed on this tick (%s: %s)", type(exc).__name__, exc)
+        return False
+
     def _brief(self, now: datetime) -> bool:
         settings = self.tasks.settings(self.owner_id)
         wanted, today = settings.get("brief_time"), now.date()
         if not wanted:
             return False
-        behind = now.hour * 60 + now.minute - _minutes(wanted)
-        if not 0 <= behind <= BRIEF_WINDOW_MINUTES:
+        if not self._in_brief_window(wanted, now):
             return False
         if not self.tasks.claim_brief(self.owner_id, today):
             return False

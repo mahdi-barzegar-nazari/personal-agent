@@ -7,6 +7,7 @@ from services.supabase_rest import RestClient, StoreError
 
 TASKS = "agent_tasks"
 SETTINGS = "agent_settings"
+TOPICS = "agent_topics"
 RETURN = "return=representation"
 DETAILS = "note,repeat_minutes,repeat_night,replaces"
 
@@ -125,3 +126,44 @@ class TaskStore:
 
     def release_brief(self, chat_id: int, previous) -> None:
         self._save_settings(chat_id, {"last_brief": previous})
+
+    # ----- followed topics -----
+    def _topic_rows(self, method: str, path: str, payload=None) -> list:
+        status, text = self.rest.request(method, path, payload, prefer=None if method == "GET" else RETURN)
+        if status not in (200, 201):
+            raise StoreError(f"HTTP {status}: {text}")
+        try:
+            return [dict(row, last_sent=date.fromisoformat(row["last_sent"]) if row.get("last_sent") else None,
+                         seen=list(row.get("seen") or [])) for row in json.loads(text)]
+        except (ValueError, TypeError, KeyError):
+            raise StoreError("unreadable answer from the database") from None
+
+    def _topic(self, chat_id: int, topic_id: int, status: str) -> str:
+        return f"/{TOPICS}?id=eq.{int(topic_id)}&chat_id=eq.{int(chat_id)}&status=eq.{status}"
+
+    def topics(self, chat_id: int) -> list:
+        return self._topic_rows("GET", f"/{TOPICS}?select=id,title,query,seen,last_sent&chat_id=eq.{int(chat_id)}"
+                                       "&status=eq.open&order=id.asc&limit=20")
+
+    def add_topic_pending(self, chat_id: int, title: str, query: str) -> int:
+        row = {"chat_id": int(chat_id), "title": title, "query": query, "status": "pending"}
+        return int(self._topic_rows("POST", f"/{TOPICS}", row)[0]["id"])
+
+    def confirm_topic(self, chat_id: int, topic_id: int):
+        rows = self._topic_rows("PATCH", self._topic(chat_id, topic_id, "pending"), {"status": "open"})
+        return rows[0] if rows else None
+
+    def discard_topic(self, chat_id: int, topic_id: int):
+        rows = self._topic_rows("DELETE", self._topic(chat_id, topic_id, "pending"))
+        return rows[0] if rows else None
+
+    def remove_topic(self, chat_id: int, topic_id: int):
+        rows = self._topic_rows("DELETE", self._topic(chat_id, topic_id, "open"))
+        return rows[0] if rows else None
+
+    def claim_topic(self, chat_id: int, topic_id: int, today: date) -> bool:
+        path = self._topic(chat_id, topic_id, "open") + f"&or=(last_sent.is.null,last_sent.lt.{today.isoformat()})"
+        return bool(self._topic_rows("PATCH", path, {"last_sent": today.isoformat()}))
+
+    def save_seen(self, chat_id: int, topic_id: int, seen: list) -> None:
+        self._topic_rows("PATCH", self._topic(chat_id, topic_id, "open"), {"seen": seen})
