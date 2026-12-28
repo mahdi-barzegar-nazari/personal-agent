@@ -18,6 +18,7 @@ RLM = "\u200f"  # invisible right-to-left mark: a strong RTL character that sets
 # A link written by CODE (never by a model: web.py strips these control characters from anything it did not build).
 LINK = "\x01{label}\x02{url}\x01"
 _LINK = re.compile(r"\x01([^\x01\x02]+)\x02(https?://[^\x01\x02\s]+)\x01")
+LINK_PATTERN = _LINK
 _TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 

@@ -5,6 +5,7 @@ Errors never contain the request url (it holds the token).
 """
 import hashlib
 import hmac
+import re
 
 from core.outgoing import Outgoing
 from services import telegram_api, telegram_format
@@ -23,7 +24,17 @@ def call(token: str, method: str, payload: dict):
 
 def _plain(text: str) -> str:
     # Bale does not link a command glued to the invisible right-to-left mark that starts each line
-    return telegram_format.render(text, False).replace("\u200f/", "\u200f /")
+    links = []
+
+    def hold(match):  # keep code-built links out of the plain rendering, then write them the way Bale reads them
+        label = re.sub(r"[\[\]]", "", match[1])
+        url = match[2].replace("(", "%28").replace(")", "%29")
+        links.append(f"[{label}]({url})")
+        return f"\x03{len(links) - 1}\x03"
+
+    plain = telegram_format.render(telegram_format.LINK_PATTERN.sub(hold, text), False)
+    plain = plain.replace("\u200f/", "\u200f /")
+    return re.sub("\x03(\\d+)\x03", lambda m: links[int(m[1])], plain)
 
 
 def send_reply(token: str, chat_id: int, reply) -> None:

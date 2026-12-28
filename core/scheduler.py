@@ -1,5 +1,5 @@
-"""What happens on each timer tick (Supabase Cron calls the app every minute). Timing is all code; the only model call
-is the optional advice under the morning brief.
+"""What happens on each timer tick (Supabase Cron calls the app every minute). Timing and the brief are all code; the only model
+calls are for the news of followed topics.
 
 A reminder or brief is claimed in the database BEFORE it is sent, so two overlapping ticks cannot send it twice; if
 sending fails the claim is undone and the next tick tries again.
@@ -8,7 +8,7 @@ import logging
 from datetime import datetime, timezone
 
 from core import delivery, repeat
-from core.assistant import list_text
+from core.assistant import list_text, time_passed
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
 
@@ -19,16 +19,38 @@ BRIEF_WINDOW_MINUTES = 180  # a morning brief is not sent in the evening because
 NOTHING_TODAY = "کار بازی ثبت نشده."
 
 
+def headline(tasks: list, now: datetime) -> str:
+    """The first lines of the morning brief, written by code: the model's version had wrong words and wrong claims."""
+    today = now.date()
+    todays = [t for t in tasks if t["due"] == today]
+    late = [t for t in tasks if (t["due"] and t["due"] < today) or (t["due"] == today and time_passed(t, now))]
+    if not todays and not late:
+        upcoming = [t for t in tasks if t["due"] and t["due"] > today]
+        if not upcoming:
+            return "برای امروز چیزی تاریخ نخورده."
+        days = (upcoming[0]["due"] - today).days
+        return f"امروز کاری نداری. نزدیک‌ترین: «{upcoming[0]['title']}»، {days} روز دیگه."
+    parts = []
+    if todays:
+        parts.append(f"امروز {len(todays)} کار داری.")
+    if late:
+        parts.append(f"{len(late)} کار از وقتش گذشته؛ اگه انجام دادی «انجام شد» رو بزن.")
+    ahead = [t for t in todays if t not in late]
+    if ahead:
+        parts.append(f"بعدی: «{ahead[0]['title']}».")
+    return " ".join(parts)
+
+
 def _minutes(hhmm: str) -> int:
     hours, minutes = hhmm.split(":")
     return int(hours) * 60 + int(minutes)
 
 
 class Scheduler:
-    def __init__(self, tasks, send, owner_id: int, now=lambda: datetime.now(TEHRAN), advise=None, news=None,
+    def __init__(self, tasks, send, owner_id: int, now=lambda: datetime.now(TEHRAN), news=None,
                  remember=None):
         self.tasks, self.send, self.owner_id, self.now = tasks, send, owner_id, now
-        self.advise, self.news, self.remember = advise, news, remember
+        self.news, self.remember = news, remember
 
     def run(self) -> dict:
         now = self.now().astimezone(TEHRAN)
@@ -111,9 +133,8 @@ class Scheduler:
             return False
         try:
             tasks = self.tasks.open_tasks(self.owner_id)
-            body = list_text(tasks, today) if tasks else NOTHING_TODAY
-            advice = self.advise(body) if tasks and self.advise else ""
-            self.send(self.owner_id, "☀️ صبح بخیر\n\n" + (f"{advice}\n\n{body}" if advice else body),
+            body = f"{headline(tasks, now)}\n\n{list_text(tasks, today, now)}" if tasks else NOTHING_TODAY
+            self.send(self.owner_id, "☀️ صبح بخیر\n\n" + body,
                       delivery.resolve("brief", None, settings))
             return True
         except Exception as exc:

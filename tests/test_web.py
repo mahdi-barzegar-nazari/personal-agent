@@ -199,3 +199,10 @@ def test_news_asks_for_more_and_puts_agencies_first():
     out = WebSearch(search, llm, max_output_tokens=10).run("چه خبر از هوش مصنوعی")
     assert search.options == {"topic": "news", "time_range": "week", "max_results": 10}
     assert "reuters.com" in out.text and "کدوم رو بیشتر باز کنم" in llm.calls[1]["messages"][0]["content"]
+
+
+def test_social_and_video_sites_are_not_used_for_news():
+    items = [dict(RESULT, url="https://www.youtube.com/watch?v=1"), dict(RESULT, url="https://uk.linkedin.com/p"),
+             dict(RESULT, url="https://news.test/a")]
+    out = WebSearch(FakeSearch(items), ScriptedLLM([model("q"), model("- x [1]")]), max_output_tokens=10).run("اخبار فناوری")
+    assert "news.test" in out.text and "youtube" not in out.text and "linkedin" not in out.text

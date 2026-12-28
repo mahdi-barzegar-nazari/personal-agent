@@ -85,13 +85,15 @@ def test_plain_chat_searches_without_a_command():
     assert helper(TimerTasks(), tool_call("web_search", {"question": "x"}))[1] == [SEARCH_OFF]
 
 
-def test_the_brief_carries_advice_and_survives_without_it():
-    for script, expected in (([say("اول کوییز رو بخون.")], True), ([RuntimeError("429")], False)):
-        made = TaskAssistant(ScriptedLLM(script), None, max_output_tokens=10)
-        tasks, sent = TimerTasks([quiz()], brief="13:00"), []
-        Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW, advise=made.advise).run()
-        assert ("اول کوییز" in sent[0]) == expected and "کوییز —" in sent[0]
-
+def test_the_brief_is_written_by_code_and_marks_a_passed_time():
+    early = {"id": 1, "title": "تست", "due": NOW.date(), "status": "open", "remind_at": NOW.replace(hour=5),
+             "reminded_at": NOW.replace(hour=5)}
+    later = {"id": 2, "title": "کلاس", "due": NOW.date(), "status": "open"}
+    tasks, sent = TimerTasks([early, later], brief="13:00"), []
+    Scheduler(tasks, lambda c, r, t=None: sent.append(r), OWNER, now=lambda: NOW).run()
+    assert "امروز 2 کار داری" in sent[0] and "1 کار از وقتش گذشته" in sent[0] and "بعدی: «کلاس»" in sent[0]
+    assert "05:00 (ساعتش گذشته)" in sent[0]
+    assert "ساعتش گذشته" not in task_line(early, NOW.date())  # not on a task that was just finished
 
 def test_editing_a_row_as_the_database_returns_it():
     import json

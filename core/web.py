@@ -48,6 +48,8 @@ NEWS_CANDIDATES, NEWS_SOURCES, NEWS_SOURCE_CHARS = 10, 6, 650  # more candidates
 TRUSTED = ("reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theverge.com", "techcrunch.com", "arstechnica.com",
            "wired.com", "bloomberg.com", "nytimes.com", "theguardian.com", "cnn.com", "openai.com", "anthropic.com",
            "blog.google", "deepmind.google", "python.org", "github.blog")
+# Social and video sites are poor sources for "what is new".
+WEAK = ("youtube.com", "youtu.be", "linkedin.com", "facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com")
 _CITATION = re.compile(r"\[\s*(\d{1,2})\s*\]|【\s*(\d{1,2})[^】]*】")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f]")
 
@@ -57,10 +59,18 @@ def domain_of(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+def _on(url: str, sites: tuple) -> bool:
+    host = domain_of(url)
+    return any(host == site or host.endswith("." + site) for site in sites)
+
+
+def without_weak(results: list) -> list:
+    return [item for item in results if not _on(item["url"], WEAK)]
+
+
 def trusted_first(results: list) -> list:
     """News agencies and official sites before aggregators; the search engine's order is kept inside each group."""
-    return sorted(results, key=lambda item: not any(domain_of(item["url"]) == d or domain_of(item["url"]).endswith("." + d)
-                                                    for d in TRUSTED))
+    return sorted(results, key=lambda item: not _on(item["url"], TRUSTED))
 
 
 def source_link(item: dict) -> str:
@@ -154,7 +164,7 @@ class WebSearch:
         none. Raises when the search or the model fails."""
         results, _ = self.search.search(query, topic="news", time_range="week", max_results=NEWS_CANDIDATES)
         old = set(seen)
-        fresh = trusted_first([item for item in results if item["url"] not in old])[:NEWS_SOURCES]
+        fresh = trusted_first([item for item in without_weak(results) if item["url"] not in old])[:NEWS_SOURCES]
         if not fresh:
             return "", []
         today = datetime.now(timezone.utc).date().isoformat()
@@ -178,9 +188,12 @@ class WebSearch:
         try:
             results, key_failures = self.search.search(query, **options,
                                                        **({"max_results": NEWS_CANDIDATES} if news else {}))
-            if not results and options:
-                searches, widened = 2, True
-                results, key_failures = self.search.search(query)
+            if options:
+                results = without_weak(results)
+                if not results:
+                    searches, widened = 2, True
+                    results, key_failures = self.search.search(query)
+                    results = without_weak(results)
         except Exception as exc:
             log.error("Web search failed (%s: %s)", type(exc).__name__, exc)
             return AgentResult(SEARCH_FAILED.format(reason=str(exc)[:200]), "", False)

@@ -155,7 +155,7 @@ def _build_deps():
     def telegram_press(chat_id, data):
         came_from("telegram")
         return assistant.press(chat_id, data)
-    scheduler = Scheduler(tasks, broadcast, settings.owner_id, advise=assistant.advise,
+    scheduler = Scheduler(tasks, broadcast, settings.owner_id, 
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
