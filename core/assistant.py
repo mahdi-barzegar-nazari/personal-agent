@@ -9,7 +9,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from core import repeat
+from core import repeat, study
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
 from services.supabase_rest import StoreError
@@ -41,6 +41,9 @@ SYSTEM_PROMPT = (
     "کامل و مستقل. از حافظه جواب نده.\n"
     "- گپ، توضیح و سؤال‌های همیشگی: بدون ابزار جواب بده.\n"
     "- خبرهای توی گفتگوی قبلی کهنه‌ان؛ برای هر سؤال تازه‌ی خبری دوباره web_search بزن.\n"
+    "- برنامه‌ی درس یا امتحان: study_plan. اگه تاریخ امتحان یا سرفصل‌ها معلوم نیست، اول بپرس؛ اگه گفت خودت بچین، "
+    "مرحله‌های معمول (خوندن مفاهیم، تمرین، نمونه سؤال، مرور آخر) رو جلسه کن. برای عوض کردن برنامه‌ی تأییدنشده دوباره "
+    "study_plan بزن. حذف کل برنامه: delete_plan با شماره‌ی یکی از جلسه‌هاش.\n"
     "- «فلان موضوع رو دنبال کن»: follow_topic. قطع دنبال کردن: unfollow_topic. خبرِ موضوع‌های دنبال‌شده همین الان: "
     "topic_news.\n"
     "- ابزارهای تغییر فقط پیشنهاد می‌دن و تأیید با دکمه است. هیچ‌وقت ننویس که چیزی رو ثبت، عوض یا حذف کردی.\n"
@@ -75,6 +78,17 @@ TOOLS = [
     _tool("show_tasks", "Show the list of open tasks.", {}),
     _tool("set_brief", "Propose turning the daily morning brief on at a time, or off.",
           {"time": {"type": "string", "description": "HH:MM 24h Tehran, or off"}}, ["time"]),
+    _tool("study_plan", "Propose study sessions before an exam; the code puts them on days.", {
+        "subject": {"type": "string", "description": "short Persian name of the exam"},
+        "sessions": {"type": "array", "items": {"type": "string"}, "description": "ordered short session titles"},
+        "exam_due": {"type": "string", "description": "Gregorian YYYY-MM-DD from the table"},
+        "exam_due_jalali": {"type": "string", "description": "Jalali YYYY-MM-DD, only for dates beyond the table"},
+        "remind_time": {"type": "string", "description": "HH:MM, only if asked to be reminded each session"},
+        "start_today": {"type": "boolean"},
+        "add_exam": {"type": "boolean", "description": "true if the exam itself is not in the open tasks"}},
+          ["subject", "sessions"]),
+    _tool("delete_plan", "Propose deleting a whole study plan.",
+          {"id": {"type": "integer", "description": "id of any open session of that plan"}}, ["id"]),
     _tool("follow_topic", "Propose following a topic; its new items come with the morning brief.",
           {"title": {"type": "string", "description": "short Persian name"},
            "query": {"type": "string", "description": "English news search query"}}, ["title", "query"]),
@@ -208,6 +222,8 @@ def _known_line(task: dict) -> str:
         parts.append(f"یادآور {task['remind_at'].astimezone(TEHRAN):%H:%M}{sent}")
     if task.get("repeat_minutes"):
         parts.append(f"تکرار هر {task['repeat_minutes']} دقیقه")
+    if task.get("plan"):
+        parts.append("جلسه‌ی برنامه‌ی درس")
     return f"#{task['id']} {task['title']}" + (f" ({'، '.join(parts)})" if parts else "")
 
 
@@ -314,6 +330,10 @@ class TaskAssistant:
                     reply, note = self._propose_follow(chat_id, arguments, topics)
                 elif name == "unfollow_topic":
                     reply, note = self._propose_unfollow(arguments, topics)
+                elif name == "study_plan":
+                    reply, note = self._propose_plan(chat_id, arguments, today)
+                elif name == "delete_plan":
+                    reply, note = self._propose_plan_delete(arguments, by_id, tasks)
                 elif name == "add_task":
                     reply, note = self._propose_add(chat_id, arguments, today, pending)
                 elif name == "update_task":
@@ -343,6 +363,58 @@ class TaskAssistant:
             raise ValueError("سؤال برای جستجو خیلی بلنده")
         result = self.web.run(question)
         return result.text, result.answer or result.text
+
+    # ----- study plans -----
+    def _propose_plan(self, chat_id: int, arguments: dict, today: date):
+        subject = _title(arguments.get("subject"))
+        exam = _due({"due": arguments.get("exam_due"), "due_jalali": arguments.get("exam_due_jalali")})
+        if exam is None:
+            raise ValueError("تاریخ امتحان رو بگو")
+        titles = study.session_titles(subject, arguments.get("sessions"))
+        days = study.spread(len(titles), today, exam, bool(arguments.get("start_today")))
+        clock = arguments.get("remind_time")
+        clock = None if not clock or str(clock).strip().lower() == "off" else parse_time(clock)
+        now = self.now().astimezone(TEHRAN)
+        plan = int(now.timestamp() * 1000)
+
+        self.tasks.discard_plan(chat_id)  # a newer proposal replaces any unconfirmed one
+        lines = [f"📚 برنامه‌ی «{subject}» — امتحان {jalali.describe(exam)}", ""]
+        for title, day in zip(titles, days):
+            moment = datetime(day.year, day.month, day.day, *clock, tzinfo=TEHRAN) if clock else None
+            if moment and moment <= now:
+                moment = None
+            extra = {"plan": plan}
+            if moment:
+                extra["note"] = f"وقت درسه: {title}"
+            self.tasks.add_pending(chat_id, title, day, moment, extra)
+            lines.append(f"- {jalali.describe(day).split(' (')[0]}: {title.split(': ', 1)[1]}")
+        if arguments.get("add_exam"):
+            self.tasks.add_pending(chat_id, f"امتحان {subject}", exam, None, {"plan": plan})
+            lines.append("\nخود امتحان هم به لیست اضافه می‌شه.")
+        if clock:
+            lines.append(f"⏰ هر جلسه ساعت {clock[0]:02d}:{clock[1]:02d}")
+            if not self.reminders_on:
+                lines.append(REMINDERS_OFF)
+        buttons = [("✅ ثبت کن", f"t:plan:{plan}"), ("❌ نه", f"t:noplan:{plan}")]
+        return (Outgoing("\n".join(lines), buttons),
+                f"برنامه‌ی «{subject}» ({len(titles)} جلسه) رو پیشنهاد دادم؛ تا دکمه زده نشه ثبت نیست. "
+                f"جلسه‌ها: {'، '.join(t.split(': ', 1)[1] for t in titles)}. امتحان: {exam}")
+
+    def _propose_plan_delete(self, arguments: dict, by_id: dict, tasks: list):
+        task = self._find(arguments, by_id)
+        if not task.get("plan"):
+            raise ValueError("این کار جزو برنامه‌ی درس نیست")
+        count = sum(1 for t in tasks if t.get("plan") == task["plan"])
+        buttons = [("✅ آره", f"t:delplan:{task['plan']}"), ("❌ نه", "t:no:0")]
+        return (Outgoing(f"کل این برنامه حذف بشه؟ ({count} مورد باز)\n{task['title']}", buttons),
+                "برای حذف برنامه دکمه‌ی تأیید فرستادم.")
+
+    def _plan_button(self, chat_id: int, action: str, plan: int) -> str:
+        change, done = {"plan": (self.tasks.confirm_plan, "✅ برنامه ثبت شد"),
+                        "noplan": (self.tasks.discard_plan, "❌ برنامه ثبت نشد"),
+                        "delplan": (self.tasks.remove_plan, "🗑 برنامه حذف شد")}[action]
+        count = change(chat_id, plan)
+        return f"{done} ({count} مورد). لیست: /tasks" if count else BUTTON_STALE
 
     # ----- topics -----
     def _propose_follow(self, chat_id: int, arguments: dict, topics):
@@ -578,6 +650,9 @@ class TaskAssistant:
         brief = re.fullmatch(r"t:brief:(off|[0-2]\d[0-5]\d)", data or "")
         if brief:
             return self._set_brief(chat_id, brief[1])
+        planned = re.fullmatch(r"t:(plan|noplan|delplan):(\d{1,18})", data or "")
+        if planned:
+            return self._plan_button(chat_id, planned[1], int(planned[2]))
         topic = re.fullmatch(r"t:(topic|notopic|unfollow):(\d{1,18})", data or "")
         if topic:
             return self._topic_button(chat_id, topic[1], int(topic[2]))

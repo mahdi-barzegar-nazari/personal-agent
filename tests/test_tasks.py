@@ -65,8 +65,23 @@ class FakeTasks:
     def save_seen(self, chat_id, topic_id, seen):
         self.followed[topic_id]["seen"] = seen
 
+    def _plan_move(self, plan, old, new):
+        rows = [r for r in self.rows.values() if r["status"] == old and r.get("plan") and plan in (None, r["plan"])]
+        for r in rows:
+            r["status"] = new
+        return len(rows)
+
+    def confirm_plan(self, chat_id, plan):
+        return self._plan_move(plan, "pending", "open")
+
+    def discard_plan(self, chat_id, plan=None):
+        return self._plan_move(plan, "pending", "gone")
+
+    def remove_plan(self, chat_id, plan):
+        return self._plan_move(plan, "open", "gone")
+
     def pending_tasks(self, chat_id):
-        return [dict(r) for r in self.rows.values() if r["status"] == "pending"]
+        return [dict(r) for r in self.rows.values() if r["status"] == "pending" and not r.get("plan")]
 
     def add_pending(self, chat_id, title, due, remind_at=None, extra=None):
         number = max(self.rows, default=0) + 1

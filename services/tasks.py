@@ -9,7 +9,7 @@ TASKS = "agent_tasks"
 SETTINGS = "agent_settings"
 TOPICS = "agent_topics"
 RETURN = "return=representation"
-DETAILS = "note,repeat_minutes,repeat_night,replaces"
+DETAILS = "note,repeat_minutes,repeat_night,replaces,plan"
 
 
 def _utc(moment: datetime) -> str:
@@ -53,7 +53,7 @@ class TaskStore:
         """Proposals of the last day whose button was not pressed. They are NOT in the list."""
         since = _utc(datetime.now(timezone.utc) - timedelta(days=1))
         return self._rows("GET", f"/{TASKS}?select=id,title,due,remind_at,reminded_at,{DETAILS}&chat_id=eq.{int(chat_id)}"
-                                 f"&status=eq.pending&created_at=gte.{since}&order=id.desc&limit=10")
+                                 f"&status=eq.pending&plan=is.null&created_at=gte.{since}&order=id.desc&limit=10")
 
     def confirm(self, chat_id: int, task_id: int):
         rows = self._rows("PATCH", self._match(chat_id, task_id, "pending"), {"status": "open"})
@@ -71,6 +71,21 @@ class TaskStore:
     def remove(self, chat_id: int, task_id: int):
         rows = self._rows("DELETE", self._match(chat_id, task_id, "open"))
         return rows[0] if rows else None
+
+    # ----- study plans: all sessions of one proposal change together -----
+    def _plan(self, chat_id: int, plan, status: str) -> str:
+        which = "not.is.null" if plan is None else f"eq.{int(plan)}"
+        return f"/{TASKS}?chat_id=eq.{int(chat_id)}&status=eq.{status}&plan={which}"
+
+    def confirm_plan(self, chat_id: int, plan: int) -> int:
+        return len(self._rows("PATCH", self._plan(chat_id, plan, "pending"), {"status": "open"}))
+
+    def discard_plan(self, chat_id: int, plan=None) -> int:
+        """Drops one proposed plan, or every unconfirmed one."""
+        return len(self._rows("DELETE", self._plan(chat_id, plan, "pending")))
+
+    def remove_plan(self, chat_id: int, plan: int) -> int:
+        return len(self._rows("DELETE", self._plan(chat_id, plan, "open")))
 
     # ----- reminders -----
     def due_reminders(self, chat_id: int, now: datetime) -> list:
