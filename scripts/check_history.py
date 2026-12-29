@@ -2,7 +2,8 @@
 
   py scripts/check_history.py
 
-Prints only the commit, the file and the KIND of match, never the value, so the output is safe to share.
+Prints the commit, the file, the kind of match and its shape, never the secret part, so the output is safe to share.
+For a bot token the number before the colon is shown: it is the bot's public id, so you can tell whose it is.
 """
 import re
 import subprocess
@@ -19,8 +20,17 @@ PATTERNS = {
 }
 
 
+def shape(kind: str, value: str) -> str:
+    """Enough to tell a made-up example from a real secret, without showing it."""
+    head, secret = "", value
+    if kind == "bot token":
+        number, secret = value.split(":", 1)
+        head = f"bot id {number}, "
+    return f"{head}{len(secret)} characters, {len(set(secret))} different"
+
+
 def scan(lines) -> list:
-    """Sorted (commit, file, kind) from the output of `git log -p --format=commit:%h`."""
+    """Sorted (commit, file, kind, shape) from the output of `git log -p --format=commit:%h`."""
     found, commit, path = set(), "?", "?"
     for line in lines:
         if line.startswith("commit:"):
@@ -29,11 +39,11 @@ def scan(lines) -> list:
             path = line.rstrip().rsplit(" b/", 1)[-1]
             name = path.rsplit("/", 1)[-1]
             if name.startswith(".env") and name != ".env.example":
-                found.add((commit, path, "environment file"))
+                found.add((commit, path, "environment file", ""))
         else:
             for kind, pattern in PATTERNS.items():
-                if re.search(pattern, line):
-                    found.add((commit, path, kind))
+                for match in re.finditer(pattern, line):
+                    found.add((commit, path, kind, shape(kind, match[0])))
     return sorted(found)
 
 
@@ -44,8 +54,8 @@ def main() -> int:
         print("git failed:", run.stderr.strip()[:300])
         return 2
     found = scan(run.stdout.splitlines())
-    for commit, path, kind in found:
-        note = "  (test file: probably a fake value)" if path.startswith("tests/") else ""
+    for commit, path, kind, hint in found:
+        note = "  (test file: probably a fake value)" if path.startswith("tests/") else f"  [{hint}]" if hint else ""
         print(f"{commit}  {path}  ->  {kind}{note}")
     real = [item for item in found if not item[1].startswith("tests/")]
     print("CLEAN: nothing found outside tests." if not real else f"CHECK: {len(real)} match(es) outside tests.")
