@@ -1,35 +1,84 @@
 # personal-agent
 
-Personal AI assistant with a Telegram interface, running as a webhook on Vercel. Current step: chat with a Groq model,
-memory in Supabase, no tools yet (the model cannot run or read anything; its system prompt says so).
+A personal assistant for **one owner**, on Telegram and (optionally) Bale. It keeps track of tasks, exams and
+reminders, follows topics you care about and answers questions about current events with sources. Python 3.12
+standard library only, running as a webhook on Vercel with Supabase for storage and Groq for the language model.
 
-- Only `OWNER_TELEGRAM_ID` gets answers, only in a private chat. Everyone else is ignored silently.
-- Entrypoint is `app.py` (plain WSGI app named `app`). Telegram POSTs to `/api/webhook` with a secret header; wrong secret -> 403.
-- Flow: owner check -> dedupe update id (Supabase) -> daily counter -> last N messages from Supabase -> Groq (keys rotate on
-  429/401/5xx/timeout) -> save the exchange -> reply.
-- Limits are soft for the owner: `DAILY_WARN` (default 400) only appends a warning line; `DAILY_LIMIT` (default 2000) is a
-  runaway safety net. If the counter is unavailable the chat keeps working.
-- `/agent <goal>`: a read-only agent loop (tools: `list_files`, `read_file` on the repos in `GITHUB_REPOS`). Hard limits in code:
-  max steps, 3 tool calls per step, a time budget, a cap on tool output. The reply ends with a report built by the code
-  (what really ran, what failed, whether a limit was hit). File contents are treated as data, secrets-looking files are
-  never read, and key patterns are redacted from what the model sees.
-- `/duo <goal>`: a coder agent and a critic agent (different models) take turns, up to `DUO_MAX_ROUNDS`, with a time limit.
-  The critic must open with `VERDICT: APPROVE|REVISE` and justify it; an approval without evidence is flagged. Both can use the
-  read-only repo tools when a repo is configured. Nothing is written anywhere. `/rtl <text>` echoes text with RTL marks.
-- Commands: `/ping`, `/status` (models, keys, today's usage), `/models` (what Groq offers your keys right now),
-  `/reset` (clear memory), `/help`.
-- Models are tried in order (`GROQ_MODEL`, comma-separated). Groq retires models regularly (llama-3.3-70b-versatile went on
-  2026-08-16), so use `/models` when the bot reports a model problem.
-- Secrets live in Vercel environment variables only. See `.env.example` for the names.
-- `GET /api/webhook` returns which settings are missing (names only, never values).
-- SQL to run once in Supabase, in order: `sql/001_agent_processed_updates.sql`, `sql/002_agent_memory_and_usage.sql`.
-- Register the webhook: `python scripts/set_webhook.py https://YOUR-PROJECT.vercel.app/api/webhook`
-- Tests: `pip install -r requirements-dev.txt && pytest`
-- Housekeeping later: `agent_processed_updates` and `agent_messages` only grow; delete old rows from time to time.
-- Free-tier limits change. Groq's published limits are per model and per organization, so extra keys from the same
-  account do not add quota. Groq itself enforces the real limit; the bot reports it honestly when it hits.
+## What it does
 
-## Telegram formatting
-Replies pass through `services/telegram_format.py`: tables become bullet lines, `**bold**`/`code` become Telegram HTML
-(plain-text retry if Telegram rejects it), every line starts with an invisible right-to-left mark so lines that begin with
-an English word are not laid out left-to-right, and long replies are split into several messages.
+- **Tasks and reminders in plain language** (Persian): "remind me at 9 tomorrow", "every 2 hours", "the quiz moved to
+  Monday". Gregorian and Jalali dates are computed and shown by code.
+- **Nothing is saved, changed or deleted without a button press.** The model only proposes.
+- **Morning brief** at a time you choose, with today's and overdue tasks.
+- **Study plans**: sessions spread over the days before an exam.
+- **Web answers** (Tavily) with a source link under each item, and followed topics that show only new links.
+- **Two messengers, one memory**: choose where each kind of reminder is sent with `/delivery`.
+- **Read-only repository agent** (`/agent`) and a coder/critic pair (`/duo`).
+
+## How it is built
+
+| Part | Role |
+|---|---|
+| `app.py` | WSGI entry point (`app`): Telegram and Bale webhooks, timer endpoint |
+| `core/` | request handling, assistant tools, scheduler, search, study plans, delivery rules |
+| `services/` | small stdlib clients: Groq, Supabase, Tavily, GitHub, Telegram, Bale |
+| `sql/` | Supabase schema and the cron job |
+| `tests/` | offline tests (no keys, no network) |
+
+A plain message costs one model call with tools. Timers come from Supabase Cron calling the app every minute.
+
+## Setup
+
+1. **Supabase.** In the SQL Editor run `sql/001` to `sql/004`, then `sql/006` to `sql/009`, in order. Leave `005` for step 5.
+2. **Vercel.** Import the repository, add the environment variables below and deploy.
+3. **Telegram webhook.** The scripts read environment variables, not a `.env` file. In Windows `cmd`:
+
+   ```
+   set "TELEGRAM_BOT_TOKEN=..."
+   set "WEBHOOK_SECRET=..."
+   py scripts\set_webhook.py https://YOUR-PROJECT.vercel.app/api/webhook
+   ```
+
+4. Send `/selftest` to the bot. It names what is missing or broken.
+5. **Reminders.** Set `TICK_SECRET`, redeploy, then run `sql/005_agent_cron.sql` after replacing the address and the
+   secret in the editor (never in the repository).
+6. **Bale (optional).** Set `BALE_BOT_TOKEN` and `OWNER_BALE_ID`, redeploy, then send `/bale_setup` on Telegram.
+
+## Environment variables
+
+Required: `TELEGRAM_BOT_TOKEN`, `OWNER_TELEGRAM_ID`, `WEBHOOK_SECRET`, `SUPABASE_URL` (without `/rest/v1/`),
+`SUPABASE_SECRET_KEY`, `GROQ_API_KEYS`.
+
+| Optional | Enables |
+|---|---|
+| `TAVILY_API_KEYS` | web answers and followed topics |
+| `TICK_SECRET` | reminders and the morning brief (16+ random characters) |
+| `BALE_BOT_TOKEN`, `OWNER_BALE_ID` | Bale |
+| `GITHUB_TOKEN` (read-only) and `GITHUB_REPOS`, both or neither | `/agent`, `/duo` evidence |
+
+Tuning variables and their defaults are listed in `.env.example`.
+
+## Security and privacy
+
+- Only the owner's id is answered, in a private chat. Webhooks and the timer each require a secret.
+- Keys live only in environment variables and are redacted from logs. Web pages, files and model output are treated as
+  data, never as instructions.
+- Your messages and tasks pass through the services you configure: Groq, Supabase, Tavily, Telegram and Bale.
+
+## Tests
+
+```
+py -m pip install -r requirements-dev.txt
+py -m pytest
+```
+
+## Limitations
+
+- Built for a single person, on free tiers whose limits change.
+- The free model can misunderstand a message or write poor Persian: read the proposal before confirming.
+- News sources are whatever the search returns; check important claims through the links.
+- Delivery on Bale during an international internet outage is not guaranteed: the server runs outside Iran.
+
+## License
+
+MIT
