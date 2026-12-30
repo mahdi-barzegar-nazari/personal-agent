@@ -1,6 +1,7 @@
 """Minimal Telegram Bot API client (stdlib only). Errors never contain the request URL (it holds the token)."""
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from utils.log import redact
@@ -81,3 +82,18 @@ def set_webhook(token: str, url: str, secret: str):
 
 def get_webhook_info(token: str):
     return call(token, "getWebhookInfo", {})
+
+
+def download(token: str, file_path: str, limit: int, api: str = None) -> bytes:
+    """A file the bot was sent. The url holds the token, so errors never include it."""
+    url = f"{api or API}/file/bot{token}/{urllib.parse.quote(file_path, safe='/:')}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=30) as response:
+            data = response.read(limit + 1)
+    except urllib.error.HTTPError as exc:
+        raise TelegramError(f"download failed: HTTP {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise TelegramError(f"download failed: {type(exc).__name__}") from None
+    if len(data) > limit:
+        raise TelegramError("download failed: file too large")
+    return data

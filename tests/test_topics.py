@@ -1,6 +1,6 @@
 """Followed topics, and news questions being searched by code."""
 from core.agent import AgentResult
-from core.assistant import MAX_TOPICS, NOTHING_NEW, TaskAssistant, is_news_question
+from core.assistant import MANY_TOPICS, NOTHING_NEW, TaskAssistant, is_news_question
 from core.outgoing import Outgoing
 from core.scheduler import Scheduler
 from core.web import WebSearch
@@ -45,18 +45,18 @@ def follow(tasks, title="هوش مصنوعی", web=None):
     return made, made.handle(1, "x", [])[0][0]
 
 
-def test_following_needs_the_button_and_is_capped():
+def test_following_needs_the_button_and_has_no_cap():
     tasks = TimerTasks()
     made, proposal = follow(tasks)
     assert isinstance(proposal, Outgoing) and tasks.topics(1) == [] and "خاموشه" in proposal.text
     assert "دنبالش می‌کنم" in made.press(1, proposal.buttons[0][1]) and len(tasks.topics(1)) == 1
-    for number in range(MAX_TOPICS - 1):
+    for number in range(MANY_TOPICS - 1):  # no limit: only a note about the cost from the tenth on
         made, proposal = follow(tasks, f"م{number}")
+        assert ("⚠️" in proposal.text and "30 جستجو" in proposal.text) == (number == MANY_TOPICS - 2)
         made.press(1, proposal.buttons[0][1])
-    assert isinstance(follow(tasks, "چهارمی")[1], str)
+    assert len(tasks.topics(1)) == MANY_TOPICS
     made.press(1, "t:unfollow:1")
-    assert len(tasks.topics(1)) == MAX_TOPICS - 1
-
+    assert len(tasks.topics(1)) == MANY_TOPICS - 1
 
 def test_one_topic_per_tick_after_the_brief_only_new_links_and_no_retry_storm():
     tasks = TimerTasks(brief="13:00")

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from core import auth
+from core.voice import HEARD, VoiceError
 
 log = logging.getLogger("agent.webhook")
 
@@ -33,6 +34,7 @@ class Deps:
     bale: object = None                # the Deps for requests from Bale, when its token is set
     bale_hello: Callable = None        # bale_hello(body): only answers with the sender's id until the owner is set
     webhook_secret_bale: str = ""
+    listen: Callable = None            # listen(voice) -> text; raises core.voice.VoiceError with a message
 
 
 def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
@@ -58,7 +60,8 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
     text = message.get("text")
     sender = message.get("from") if isinstance(message.get("from"), dict) else {}
     chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
-    if not isinstance(text, str):
+    voice = message.get("voice") or message.get("audio")
+    if not isinstance(text, str) and not (isinstance(voice, dict) and deps.listen):
         return 200
 
     if not auth.should_handle(sender.get("id"), chat.get("type", ""), deps.owner_id):
@@ -75,7 +78,10 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
         return 200
 
     try:
-        reply = deps.respond(chat["id"], text)
+        if isinstance(text, str):
+            reply = deps.respond(chat["id"], text)
+        else:
+            reply = _answer_voice(deps, chat["id"], voice)
     except Exception as exc:  # the update is already claimed: answer with an error instead of retrying
         log.error("Building the reply failed (%s: %s).", type(exc).__name__, exc)
         reply = INTERNAL_ERROR
@@ -143,3 +149,13 @@ def handle_tick(deps: Deps, secret_header: str):
     except Exception as exc:
         log.error("Timer tick failed (%s: %s).", type(exc).__name__, exc)
         return 500, None
+
+
+def _answer_voice(deps: Deps, chat_id: int, voice: dict):
+    """What was heard comes first, so a wrong word is visible before anything is confirmed."""
+    try:
+        heard = deps.listen(voice)
+    except VoiceError as exc:
+        return str(exc)
+    reply = deps.respond(chat_id, heard)
+    return [HEARD.format(text=heard), *(reply if isinstance(reply, list) else [reply])]

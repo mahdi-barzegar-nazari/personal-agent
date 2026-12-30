@@ -32,11 +32,11 @@ def _hint(detail: str) -> str:
 
 class SelfTest:
     def __init__(self, store, memory, usage, llm, models, reader=None, webhook_info=None, tasks=None,
-                 timer_owner=None, timer_on=False, bale_check=None, gemini=None):
+                 timer_owner=None, timer_on=False, bale_check=None, gemini=None, speech=None):
         self.store, self.memory, self.usage, self.llm = store, memory, usage, llm
         self.models, self.reader, self.webhook_info = list(models), reader, webhook_info
         self.tasks, self.timer_owner, self.timer_on = tasks, timer_owner, timer_on
-        self.bale_check, self.gemini = bale_check, gemini
+        self.bale_check, self.gemini, self.speech = bale_check, gemini, speech
 
     def run(self) -> str:
         rows = []  # (ok, text)
@@ -61,6 +61,8 @@ class SelfTest:
             check("بله", self.bale_check)
         if self.gemini:
             check("Gemini", self._gemini)
+        if self.speech:
+            check("ویس (Whisper)", self.speech)
         self._groq(rows)
         self._github(rows)
         self._telegram(rows, check)

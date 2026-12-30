@@ -24,7 +24,7 @@ MAX_QUESTION_CHARS = 400
 MAX_PROPOSALS = 5
 MAX_TASKS_IN_PROMPT = 40
 TABLE_DAYS = 14
-MAX_TOPICS = 5  # each send is one search and one model call
+MANY_TOPICS = 10  # from here on a note about the monthly search credits; nothing is refused
 MAX_SEEN = 100
 
 SYSTEM_PROMPT = (
@@ -45,7 +45,7 @@ SYSTEM_PROMPT = (
     "- برنامه‌ی درس یا امتحان: study_plan. اگه تاریخ امتحان یا سرفصل‌ها معلوم نیست، اول بپرس؛ اگه گفت خودت بچین، "
     "مرحله‌های معمول (خوندن مفاهیم، تمرین، نمونه سؤال، مرور آخر) رو جلسه کن. برای عوض کردن برنامه‌ی تأییدنشده دوباره "
     "study_plan بزن. حذف کل برنامه: delete_plan با شماره‌ی یکی از جلسه‌هاش.\n"
-    "- درباره‌ی خودت: حداکثر 5 موضوع دنبال می‌کنی. هر موضوع یا همراه مرور صبح میاد (باید روشن باشه) یا زمان خودش "
+    "- درباره‌ی خودت: ویس رو هم می‌فهمی (تبدیل به متن می‌شه). تعداد موضوع‌های دنبال‌شده محدودیت نداره. هر موضوع یا همراه مرور صبح میاد (باید روشن باشه) یا زمان خودش "
     "رو داره (هر چند روز یه بار، یا یه روز هفته، سر یه ساعت). اگه خبری نباشه می‌نویسی «خبر تازه‌ای نبود». کارها بین "
     "تلگرام و بله مشترکن. اگه درباره‌ی امکاناتت مطمئن نیستی، بگو مطمئن نیستم.\n"
     "- زمان‌بندی موضوع: موقع دنبال کردن توی follow_topic، برای موضوعی که از قبل دنبال می‌شه schedule_topic. "
@@ -122,7 +122,7 @@ TOO_MANY = "فقط {n} مورد اول رو آماده کردم؛ بقیه رو 
 CUT_NOTE = "⚠️ جواب به سقف طول رسید و ممکنه ناقص باشه."
 SEARCH_OFF = "جستجوی وب خاموشه: TAVILY_API_KEYS تنظیم نشده."
 REMINDERS_OFF = "⚠️ یادآوری و مرور صبح هنوز فعال نیست (TICK_SECRET تنظیم نشده)."
-TOPIC_LIMIT = "حداکثر {n} موضوع رو می‌تونم دنبال کنم. اول یکی رو بردار."
+TOPIC_COST = "⚠️ با این می‌شن {n} موضوع. هر موضوعِ روزانه ماهی حدود 30 جستجوی Tavily می‌بره."
 TOPIC_EXISTS = "«{title}» رو از قبل دنبال می‌کنی."
 TOPICS_UNAVAILABLE = "دنبال کردن موضوع در دسترس نیست (/selftest رو بزن)."
 NO_TOPICS = "هنوز موضوعی رو دنبال نمی‌کنی."
@@ -448,8 +448,6 @@ class TaskAssistant:
             raise ValueError("عبارت جستجوی موضوع نامعتبر بود")
         if any(t["title"] == title for t in topics):
             return TOPIC_EXISTS.format(title=title), TOPIC_EXISTS.format(title=title)
-        if len(topics) >= MAX_TOPICS:
-            return TOPIC_LIMIT.format(n=MAX_TOPICS), TOPIC_LIMIT.format(n=MAX_TOPICS)
         when = schedule.read_schedule(arguments, self.now().astimezone(TEHRAN), parse_time)
         topic_id = self.tasks.add_topic_pending(chat_id, title, query, when)
         text = f"این موضوع رو دنبال کنم؟\n{title}\n🔎 {query}\n🗓 {schedule.describe(when)}"
@@ -457,6 +455,8 @@ class TaskAssistant:
             text += f"\n{BRIEF_IS_OFF}"
         if not self.reminders_on:
             text += f"\n{REMINDERS_OFF}"
+        if len(topics) + 1 >= MANY_TOPICS:
+            text += f"\n{TOPIC_COST.format(n=len(topics) + 1)}"
         buttons = [("✅ دنبال کن", f"t:topic:{topic_id}"), ("❌ نه", f"t:notopic:{topic_id}")]
         return Outgoing(text, buttons), f"برای دنبال کردن «{title}» دکمه فرستادم؛ تا زده نشه فعال نیست."
 
@@ -706,8 +706,6 @@ class TaskAssistant:
 
     def _topic_button(self, chat_id: int, action: str, topic_id: int) -> str:
         if action == "topic":
-            if len(self.tasks.topics(chat_id)) >= MAX_TOPICS:
-                return TOPIC_LIMIT.format(n=MAX_TOPICS)
             row, done = self.tasks.confirm_topic(chat_id, topic_id), "✅ دنبالش می‌کنم"
         elif action == "notopic":
             row, done = self.tasks.discard_topic(chat_id, topic_id), "❌ دنبالش نمی‌کنم"

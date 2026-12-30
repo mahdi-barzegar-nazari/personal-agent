@@ -172,7 +172,7 @@ class TaskStore:
 
     def topics(self, chat_id: int) -> list:
         return self._topic_rows("GET", f"/{TOPICS}?select=id,title,query,seen,last_sent,at_time,every_days,next_due&chat_id=eq.{int(chat_id)}"
-                                       "&status=eq.open&order=id.asc&limit=20")
+                                       "&status=eq.open&order=id.asc&limit=200")
 
     @staticmethod
     def _schedule(schedule: dict) -> dict:
