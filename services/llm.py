@@ -124,6 +124,8 @@ class GroqClient:
                 full = redact(exc.read(600).decode("utf-8", errors="replace").strip())
             except Exception:
                 full = ""
+            if exc.code == 400 and "api key" in full.lower():
+                return None, "HTTP 400 (bad key)"  # Google's answer for a wrong key: the next key may work
             if exc.code in (400, 404, 413, 422):
                 raise _Rejected(exc.code, full[:300]) from None
             if exc.code == 429:

@@ -51,3 +51,19 @@ def test_gemini_is_optional_and_only_the_web_uses_it(monkeypatch):
     assert responder.web.llm.first.base_url == llm_module.GEMINI_BASE_URL
     key = "AIza" + "a1" * 18
     assert key not in redact(f"failed {key}")
+
+
+def test_a_bad_gemini_key_moves_on_to_the_next_one():
+    good = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    def responder(method, path, headers, body):
+        if headers["Authorization"].endswith("bad"):
+            return 400, b'[{"error": {"message": "API key not valid. Please pass a valid API key."}}]'
+        return 200, json.dumps(good).encode()
+
+    server = StubServer(responder)
+    try:
+        client = GroqClient(("bad", "good"), ("m",), base_url=server.url)
+        assert client.chat_message([], 10, start=0)["content"] == "ok" and len(server.requests) == 2
+    finally:
+        server.close()
