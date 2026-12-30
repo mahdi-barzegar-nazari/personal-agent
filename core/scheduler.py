@@ -7,7 +7,7 @@ sending fails the claim is undone and the next tick tries again.
 import logging
 from datetime import datetime, timezone
 
-from core import delivery, repeat
+from core import delivery, repeat, topics
 from core.assistant import LIST_HINT, list_text, time_passed
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
@@ -97,17 +97,25 @@ class Scheduler:
     def _in_brief_window(self, wanted, now: datetime) -> bool:
         return bool(wanted) and 0 <= now.hour * 60 + now.minute - _minutes(wanted) <= BRIEF_WINDOW_MINUTES
 
+    def _topic_due(self, topic: dict, now: datetime, brief_time) -> bool:
+        if topic["last_sent"] and topic["last_sent"] >= now.date():
+            return False
+        if not topic.get("at_time"):
+            return self._in_brief_window(brief_time, now)
+        return (not topic.get("next_due") or topic["next_due"] <= now.date()) \
+            and self._in_brief_window(topic["at_time"], now)
+
     def _topic(self, now: datetime) -> bool:
         try:
             settings = self.tasks.settings(self.owner_id)
-            if not self._in_brief_window(settings.get("brief_time"), now):
-                return False
             target = delivery.resolve("brief", None, settings)
             today = now.date()
             for topic in self.tasks.topics(self.owner_id):
-                if topic["last_sent"] and topic["last_sent"] >= today:
+                if not self._topic_due(topic, now, settings.get("brief_time")):
                     continue
-                if not self.tasks.claim_topic(self.owner_id, topic["id"], today):
+                following = (topics.following_day(topic.get("next_due"), today, topic.get("every_days") or 1)
+                             if topic.get("at_time") else None)
+                if not self.tasks.claim_topic(self.owner_id, topic["id"], today, following):
                     continue
                 # claimed for today whatever happens: retrying every minute would burn search credits
                 try:

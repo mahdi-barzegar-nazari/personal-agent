@@ -11,7 +11,8 @@ standard library only, running as a webhook on Vercel with Supabase for storage 
 - **Nothing is saved, changed or deleted without a button press.** The model only proposes.
 - **Morning brief** at a time you choose, with today's and overdue tasks.
 - **Study plans**: sessions spread over the days before an exam.
-- **Web answers** (Tavily) with a source link under each item, and followed topics that show only new links.
+- **Web answers** (Tavily) with a source link under each item, and followed topics that show only new links, with
+  the morning brief or on their own schedule (daily, every other day, a weekday).
 - **Two messengers, one memory**: choose where each kind of reminder is sent with `/delivery`.
 - **Read-only repository agent** (`/agent`) and a coder/critic pair (`/duo`).
 
@@ -29,7 +30,7 @@ A plain message costs one model call with tools. Timers come from Supabase Cron 
 
 ## Setup
 
-1. **Supabase.** In the SQL Editor run `sql/001` to `sql/004`, then `sql/006` to `sql/009`, in order. Leave `005` for step 5.
+1. **Supabase.** In the SQL Editor run `sql/001` to `sql/004`, then `sql/006` to `sql/010`, in order. Leave `005` for step 5.
 2. **Vercel.** Import the repository, add the environment variables below and deploy.
 3. **Telegram webhook.** The scripts read environment variables, not a `.env` file. In Windows `cmd`:
 

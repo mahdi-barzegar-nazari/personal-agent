@@ -160,8 +160,10 @@ class TaskStore:
         if status not in (200, 201):
             raise StoreError(f"HTTP {status}: {text}")
         try:
-            return [dict(row, last_sent=date.fromisoformat(row["last_sent"]) if row.get("last_sent") else None,
-                         seen=list(row.get("seen") or [])) for row in json.loads(text)]
+            return [dict(row, seen=list(row.get("seen") or []),
+                         **{key: date.fromisoformat(row[key]) if row.get(key) else None
+                            for key in ("last_sent", "next_due")})
+                    for row in json.loads(text)]
         except (ValueError, TypeError, KeyError):
             raise StoreError("unreadable answer from the database") from None
 
@@ -169,11 +171,24 @@ class TaskStore:
         return f"/{TOPICS}?id=eq.{int(topic_id)}&chat_id=eq.{int(chat_id)}&status=eq.{status}"
 
     def topics(self, chat_id: int) -> list:
-        return self._topic_rows("GET", f"/{TOPICS}?select=id,title,query,seen,last_sent&chat_id=eq.{int(chat_id)}"
+        return self._topic_rows("GET", f"/{TOPICS}?select=id,title,query,seen,last_sent,at_time,every_days,next_due&chat_id=eq.{int(chat_id)}"
                                        "&status=eq.open&order=id.asc&limit=20")
 
-    def add_topic_pending(self, chat_id: int, title: str, query: str) -> int:
+    @staticmethod
+    def _schedule(schedule: dict) -> dict:
+        day = schedule["next_due"]
+        return {"at_time": schedule["at_time"], "every_days": schedule["every_days"],
+                "next_due": day.isoformat() if day else None}
+
+    def set_topic_schedule(self, chat_id: int, topic_id: int, schedule: dict):
+        rows = self._topic_rows("PATCH", self._topic(chat_id, topic_id, "open"),
+                                {**self._schedule(schedule), "last_sent": None})  # a new time counts from now
+        return rows[0] if rows else None
+
+    def add_topic_pending(self, chat_id: int, title: str, query: str, schedule=None) -> int:
         row = {"chat_id": int(chat_id), "title": title, "query": query, "status": "pending"}
+        if schedule:
+            row.update(self._schedule(schedule))
         return int(self._topic_rows("POST", f"/{TOPICS}", row)[0]["id"])
 
     def confirm_topic(self, chat_id: int, topic_id: int):
@@ -188,9 +203,12 @@ class TaskStore:
         rows = self._topic_rows("DELETE", self._topic(chat_id, topic_id, "open"))
         return rows[0] if rows else None
 
-    def claim_topic(self, chat_id: int, topic_id: int, today: date) -> bool:
+    def claim_topic(self, chat_id: int, topic_id: int, today: date, next_due=None) -> bool:
         path = self._topic(chat_id, topic_id, "open") + f"&or=(last_sent.is.null,last_sent.lt.{today.isoformat()})"
-        return bool(self._topic_rows("PATCH", path, {"last_sent": today.isoformat()}))
+        values = {"last_sent": today.isoformat()}
+        if next_due:
+            values["next_due"] = next_due.isoformat()
+        return bool(self._topic_rows("PATCH", path, values))
 
     def save_seen(self, chat_id: int, topic_id: int, seen: list) -> None:
         self._topic_rows("PATCH", self._topic(chat_id, topic_id, "open"), {"seen": seen})

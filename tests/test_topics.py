@@ -17,7 +17,7 @@ class Web:
         self.questions.append(question)
         return AgentResult("جواب با لینک", "جواب", True)
 
-    def digest(self, title, query, seen):
+    def digest(self, title, query, seen, days=1):
         if self.fail:
             raise RuntimeError("HTTP 429")
         links = [u for u in ["https://a.test/1"] if u not in seen]

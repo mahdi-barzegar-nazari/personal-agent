@@ -9,7 +9,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from core import delivery, repeat, study
+from core import delivery, repeat, study, topics as schedule
 from core.web import MATH, is_refusal
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
@@ -24,7 +24,7 @@ MAX_QUESTION_CHARS = 400
 MAX_PROPOSALS = 5
 MAX_TASKS_IN_PROMPT = 40
 TABLE_DAYS = 14
-MAX_TOPICS = 3  # each one is a search and a model call every morning
+MAX_TOPICS = 5  # each send is one search and one model call
 MAX_SEEN = 100
 
 SYSTEM_PROMPT = (
@@ -45,9 +45,11 @@ SYSTEM_PROMPT = (
     "- برنامه‌ی درس یا امتحان: study_plan. اگه تاریخ امتحان یا سرفصل‌ها معلوم نیست، اول بپرس؛ اگه گفت خودت بچین، "
     "مرحله‌های معمول (خوندن مفاهیم، تمرین، نمونه سؤال، مرور آخر) رو جلسه کن. برای عوض کردن برنامه‌ی تأییدنشده دوباره "
     "study_plan بزن. حذف کل برنامه: delete_plan با شماره‌ی یکی از جلسه‌هاش.\n"
-    "- درباره‌ی خودت: حداکثر 3 موضوع دنبال می‌کنی. خبرشون فقط همراه مرور صبح میاد (باید روشن باشه)، هر روز، و اگه "
-    "خبری نباشه می‌نویسی «خبر تازه‌ای نبود». زمان‌بندی دیگه‌ای برای موضوع‌ها هنوز نداری. کارها بین تلگرام و بله "
-    "مشترکن. اگه درباره‌ی امکاناتت مطمئن نیستی، بگو مطمئن نیستم.\n"
+    "- درباره‌ی خودت: حداکثر 5 موضوع دنبال می‌کنی. هر موضوع یا همراه مرور صبح میاد (باید روشن باشه) یا زمان خودش "
+    "رو داره (هر چند روز یه بار، یا یه روز هفته، سر یه ساعت). اگه خبری نباشه می‌نویسی «خبر تازه‌ای نبود». کارها بین "
+    "تلگرام و بله مشترکن. اگه درباره‌ی امکاناتت مطمئن نیستی، بگو مطمئن نیستم.\n"
+    "- زمان‌بندی موضوع: موقع دنبال کردن توی follow_topic، برای موضوعی که از قبل دنبال می‌شه schedule_topic. "
+    "«یه روز در میون» یعنی every_days=2 و «هفته‌ای» یعنی weekday یا every_days=7. اگه ساعت لازمه و نگفته، بپرس.\n"
     "- سؤال درباره‌ی خبرِ هک، سرقت، حمله یا جنگ کاملاً عادیه: رد نکن، web_search بزن.\n"
     "- اگه گفت یادآور کجا بیاد (تلگرام، بله، هر دو)، send_to رو بده. برای تنظیم کلیِ محل ارسال: delivery_settings.\n"
     "- «فلان موضوع رو دنبال کن»: follow_topic. قطع دنبال کردن: unfollow_topic. خبرِ موضوع‌های دنبال‌شده همین الان: "
@@ -75,6 +77,11 @@ _WHEN = {
     "message": {"type": "string", "description": "friendly Persian reminder text"},
     "send_to": {"type": "string", "enum": ["telegram", "bale", "both"], "description": "only if the owner said where"},
 }
+_SCHEDULE = {
+    "time": {"type": "string", "description": "HH:MM 24h Tehran, or 'brief' to come with the morning brief"},
+    "every_days": {"type": "integer", "description": "1 daily, 2 every other day, 7 weekly"},
+    "weekday": {"type": "string", "enum": list(schedule.WEEKDAYS), "description": "for a weekly day"},
+}
 TOOLS = [
     _tool("add_task", "Propose a new task, exam, deadline or reminder.", {"title": {"type": "string"}, **_WHEN},
           ["title"]),
@@ -96,9 +103,11 @@ TOOLS = [
           ["subject", "sessions"]),
     _tool("delete_plan", "Propose deleting a whole study plan.",
           {"id": {"type": "integer", "description": "id of any open session of that plan"}}, ["id"]),
-    _tool("follow_topic", "Propose following a topic; its new items come with the morning brief.",
+    _tool("follow_topic", "Propose following a topic. Without a time its news comes with the morning brief.",
           {"title": {"type": "string", "description": "short Persian name"},
-           "query": {"type": "string", "description": "English news search query"}}, ["title", "query"]),
+           "query": {"type": "string", "description": "English news search query"}, **_SCHEDULE}, ["title", "query"]),
+    _tool("schedule_topic", "Propose changing when a followed topic is sent.",
+          {"id": {"type": "integer"}, **_SCHEDULE}, ["id"]),
     _tool("unfollow_topic", "Propose to stop following a topic.", {"id": {"type": "integer"}}, ["id"]),
     _tool("topic_news", "Show the new items of a followed topic now.", {"id": {"type": "integer"}}),
     _tool("web_search", "Search the web for fresh information and answer with sources.",
@@ -251,7 +260,7 @@ class TaskAssistant:
     def listing(self, chat_id: int) -> str:
         text, topics = list_text(self.tasks.open_tasks(chat_id), self.today(), self.now()), self._topics(chat_id)
         if topics:
-            text += "\n\n**📌 دنبال می‌کنی**\n" + "\n".join(f"- {t['title']}" for t in topics)
+            text += "\n\n**📌 دنبال می‌کنی**\n" + "\n".join(f"- {t['title']} — {schedule.describe(t)}" for t in topics)
         return text
 
     def _topics(self, chat_id: int):
@@ -283,7 +292,7 @@ class TaskAssistant:
                   f"\n\nالان ساعت {self.now().astimezone(TEHRAN):%H:%M} تهرانه. مرور صبح: {brief}")
         topics = self._topics(chat_id)
         if topics:
-            system += "\n\nموضوع‌های دنبال‌شده (شماره‌ی موضوع):\n" + "\n".join(f"#{t['id']} {t['title']}" for t in topics)
+            system += "\n\nموضوع‌های دنبال‌شده (شماره‌ی موضوع):\n" + "\n".join(f"#{t['id']} {t['title']} ({schedule.describe(t)})" for t in topics)
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         message = self.llm.chat_message(messages, self.max_output_tokens, tools=TOOLS)
 
@@ -340,6 +349,8 @@ class TaskAssistant:
                     continue
                 if name == "follow_topic":
                     reply, note = self._propose_follow(chat_id, arguments, topics)
+                elif name == "schedule_topic":
+                    reply, note = self._propose_schedule(arguments, topics)
                 elif name == "unfollow_topic":
                     reply, note = self._propose_unfollow(arguments, topics)
                 elif name == "study_plan":
@@ -439,14 +450,28 @@ class TaskAssistant:
             return TOPIC_EXISTS.format(title=title), TOPIC_EXISTS.format(title=title)
         if len(topics) >= MAX_TOPICS:
             return TOPIC_LIMIT.format(n=MAX_TOPICS), TOPIC_LIMIT.format(n=MAX_TOPICS)
-        topic_id = self.tasks.add_topic_pending(chat_id, title, query)
-        text = f"این موضوع رو دنبال کنم؟\n{title}\n🔎 {query}"
-        if not self.tasks.settings(chat_id).get("brief_time"):
+        when = schedule.read_schedule(arguments, self.now().astimezone(TEHRAN), parse_time)
+        topic_id = self.tasks.add_topic_pending(chat_id, title, query, when)
+        text = f"این موضوع رو دنبال کنم؟\n{title}\n🔎 {query}\n🗓 {schedule.describe(when)}"
+        if not when["at_time"] and not self.tasks.settings(chat_id).get("brief_time"):
             text += f"\n{BRIEF_IS_OFF}"
         if not self.reminders_on:
             text += f"\n{REMINDERS_OFF}"
         buttons = [("✅ دنبال کن", f"t:topic:{topic_id}"), ("❌ نه", f"t:notopic:{topic_id}")]
         return Outgoing(text, buttons), f"برای دنبال کردن «{title}» دکمه فرستادم؛ تا زده نشه فعال نیست."
+
+    def _propose_schedule(self, arguments: dict, topics):
+        if not topics:
+            text = TOPICS_UNAVAILABLE if topics is None else NO_TOPICS
+            return text, text
+        topic = self._pick_topic(arguments, topics)
+        when = schedule.read_schedule(arguments, self.now().astimezone(TEHRAN), parse_time)
+        text = (f"زمان «{topic['title']}» عوض بشه؟\nالان: {schedule.describe(topic)}\n"
+                f"جدید: {schedule.describe(when)}")
+        if not self.reminders_on:
+            text += f"\n{REMINDERS_OFF}"
+        buttons = [("✅ عوض کن", schedule.button_data(topic["id"], when)), ("❌ نه", "t:no:0")]
+        return Outgoing(text, buttons), f"برای تغییر زمان «{topic['title']}» دکمه‌ی تأیید فرستادم."
 
     def _pick_topic(self, arguments: dict, topics: list) -> dict:
         if arguments.get("id") is None:
@@ -467,7 +492,7 @@ class TaskAssistant:
 
     def topic_news(self, topic: dict):
         """(message, links to remember) for one followed topic."""
-        text, links = self.web.digest(topic["title"], topic["query"], topic["seen"])
+        text, links = self.web.digest(topic["title"], topic["query"], topic["seen"], topic.get("every_days") or 1)
         return f"📌 {topic['title']}\n{text or NOTHING_NEW}", links
 
     def remember_links(self, chat_id: int, topic: dict, links: list) -> None:
@@ -704,6 +729,10 @@ class TaskAssistant:
             if text == BUTTON_STALE or self.tasks.set_send_to(chat_id, int(placed[3]), door) is None:
                 return text
             return f"{text}\n📨 {delivery.LABELS[door]}"
+        timed = schedule.from_button(data)
+        if timed:
+            row = self.tasks.set_topic_schedule(chat_id, timed[0], timed[1])
+            return f"✅ عوض شد\n{row['title']} — {schedule.describe(row)}" if row else BUTTON_STALE
         brief = re.fullmatch(r"t:brief:(off|[0-2]\d[0-5]\d)", data or "")
         if brief:
             return self._set_brief(chat_id, brief[1])

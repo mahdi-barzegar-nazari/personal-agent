@@ -51,7 +51,7 @@ TRUSTED = ("reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theverge.com", 
 # Social and video sites are poor sources for "what is new".
 WEAK = ("pages.dev", "blogspot.com", "netlify.app", "vercel.app", "github.io", "wixsite.com", "weebly.com",
         "youtube.com", "youtu.be", "linkedin.com", "facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com")
-_CITATION = re.compile(r"\[\s*(\d{1,2})\s*\]|【\s*(\d{1,2})[^】]*】")
+_CITATION = re.compile(r"\[\s*(\d{1,2}(?:\s*[,،]\s*\d{1,2})*)\s*\]|【\s*(\d{1,2})[^】]*】")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f]")
 
 
@@ -97,7 +97,7 @@ def with_links(answer: str, results: list) -> str:
     """Puts each cited source's link right under the line that cites it; uncited sources are not listed."""
     lines, cited_any = [], False
     for line in _CONTROL.sub("", answer).split("\n"):
-        numbers = [int(a or b) for a, b in _CITATION.findall(line)]
+        numbers = [int(n) for a, b in _CITATION.findall(line) for n in re.split(r"[,،]", a or b)]
         numbers = [n for n in dict.fromkeys(numbers) if 1 <= n <= len(results)]
         text = _CITATION.sub("", line).rstrip(" ،,*")
         if not numbers:
@@ -175,10 +175,11 @@ class WebSearch:
             blocks.append(redact(f"[{number}] {item['title']}\n{item['url']}\n{dated}\n{content}"))
         return "\n\n".join(blocks)
 
-    def digest(self, title: str, query: str, seen: list):
+    def digest(self, title: str, query: str, seen: list, days: int = 1):
         """(text, links used) for the news on one followed topic that was not sent before; ('', []) when there is
         none. Raises when the search or the model fails."""
-        results, _ = self.search.search(query, topic="news", time_range="week", max_results=NEWS_CANDIDATES)
+        results, _ = self.search.search(query, topic="news", time_range="week" if days <= 7 else "month",
+                                        max_results=NEWS_CANDIDATES)
         old = set(seen)
         fresh = trusted_first([item for item in without_weak(results) if item["url"] not in old])[:NEWS_SOURCES]
         if not fresh:

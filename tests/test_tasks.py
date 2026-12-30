@@ -32,11 +32,18 @@ class FakeTasks:
     def topics(self, chat_id):
         return [dict(t) for t in getattr(self, "followed", {}).values() if t["status"] == "open"]
 
-    def add_topic_pending(self, chat_id, title, query):
+    def set_topic_schedule(self, chat_id, topic_id, schedule):
+        topic = self.followed.get(topic_id)
+        if not topic or topic["status"] != "open":
+            return None
+        topic.update(schedule, last_sent=None)
+        return topic
+
+    def add_topic_pending(self, chat_id, title, query, schedule=None):
         self.followed = getattr(self, "followed", {})
         number = len(self.followed) + 1
         self.followed[number] = {"id": number, "title": title, "query": query, "status": "pending", "seen": [],
-                                 "last_sent": None}
+                                 "last_sent": None, **(schedule or {})}
         return number
 
     def _topic_move(self, topic_id, old, new):
@@ -55,11 +62,13 @@ class FakeTasks:
     def remove_topic(self, chat_id, topic_id):
         return self._topic_move(topic_id, "open", "gone")
 
-    def claim_topic(self, chat_id, topic_id, today):
+    def claim_topic(self, chat_id, topic_id, today, next_due=None):
         topic = self.followed[topic_id]
         if topic["last_sent"] and topic["last_sent"] >= today:
             return False
         topic["last_sent"] = today
+        if next_due:
+            topic["next_due"] = next_due
         return True
 
     def save_seen(self, chat_id, topic_id, seen):
