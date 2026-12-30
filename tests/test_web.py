@@ -6,7 +6,7 @@ import pytest
 from config import Settings
 from core import chat
 from services.telegram_format import render
-from core.web import domain_of, source_link, trusted_first, with_links, WIDENED, drop_stale_years, search_options, CUT, PER_SOURCE_CHARS, TRUNCATED, WebSearch
+from core.web import is_refusal, without_weak, domain_of, source_link, trusted_first, with_links, WIDENED, drop_stale_years, search_options, CUT, PER_SOURCE_CHARS, TRUNCATED, WebSearch
 from services.tavily import SearchError, TavilyClient
 from tests.fakes import FakeMemory, FakeUsage, ScriptedLLM, StubServer
 from tests.test_chat import make
@@ -206,3 +206,18 @@ def test_social_and_video_sites_are_not_used_for_news():
              dict(RESULT, url="https://news.test/a")]
     out = WebSearch(FakeSearch(items), ScriptedLLM([model("q"), model("- x [1]")]), max_output_tokens=10).run("اخبار فناوری")
     assert "news.test" in out.text and "youtube" not in out.text and "linkedin" not in out.text
+
+
+def test_current_affairs_are_searched_as_news_but_history_is_not():
+    for text in ("قضیه گسترش نظامی کره جنوبی چیه", "کد های دو مدل جمنای سرقت شده؟", "جدیدا دو مدل رو هک کردن؟"):
+        assert search_options(text) == {"topic": "news", "time_range": "week"}, text
+    assert search_options("کوبا و آمریکا چه دشمنی تاریخی دارن؟") == {} and search_options("قضیه حد چیه") == {}
+    assert without_weak([dict(RESULT, url="https://thevergetoday.pages.dev/x")]) == []
+
+
+def test_a_refusal_is_answered_by_the_backup_model():
+    llm = ScriptedLLM([model("q"), model("متأسفم، اما نمی‌توانم در این مورد کمکتان کنم.")])
+    backup = ScriptedLLM([model("بله، گوگل گفت کدها کپی شده [1]")])
+    out = WebSearch(FakeSearch(), llm, max_output_tokens=10, backup=backup).run("کدها سرقت شده؟")
+    assert "گوگل گفت" in out.text and "متأسفم" not in out.text and "توکن: 126" in out.text
+    assert not is_refusal("متأسفانه در نتایج اطلاعاتی نبود.")

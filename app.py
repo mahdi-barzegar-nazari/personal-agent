@@ -122,7 +122,9 @@ def _build_deps():
     )
     web = None
     if settings.tavily_keys:
-        web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens)
+        web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens,
+                        backup=GroqClient(settings.groq_keys, settings.critic_models,
+                                          reasoning_effort=settings.reasoning_effort))
     tasks = TaskStore(rest)
     bale_setup = bale_check = None
     if settings.bale_token:

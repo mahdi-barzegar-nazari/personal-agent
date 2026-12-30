@@ -49,9 +49,19 @@ TRUSTED = ("reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theverge.com", 
            "wired.com", "bloomberg.com", "nytimes.com", "theguardian.com", "cnn.com", "openai.com", "anthropic.com",
            "blog.google", "deepmind.google", "python.org", "github.blog")
 # Social and video sites are poor sources for "what is new".
-WEAK = ("youtube.com", "youtu.be", "linkedin.com", "facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com")
+WEAK = ("pages.dev", "blogspot.com", "netlify.app", "vercel.app", "github.io", "wixsite.com", "weebly.com",
+        "youtube.com", "youtu.be", "linkedin.com", "facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com")
 _CITATION = re.compile(r"\[\s*(\d{1,2})\s*\]|【\s*(\d{1,2})[^】]*】")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f]")
+
+
+# A short apology instead of an answer: the model refused, often for harmless news about hacks or weapons.
+_REFUSAL = re.compile(r"^\W*(متأسفم|متاسفم|I['’]?m sorry|Sorry)[^\n]{0,60}"
+                      r"(نمی[\u200c ]?توانم|نمی[\u200c ]?تونم|can['’]?t|cannot|unable)", re.I)
+
+
+def is_refusal(text: str) -> bool:
+    return len(text) < 250 and bool(_REFUSAL.search(text))
 
 
 def domain_of(url: str) -> str:
@@ -103,15 +113,20 @@ def with_links(answer: str, results: list) -> str:
 
 
 # Decided by code, not by the model: the model has put a stale year into the query of a "latest" question.
-_RECENT = re.compile(r"آخرین|جدیدترین|تازه[\u200c ]?ترین|اخیر|امروز|دیروز|این هفته|خبر|اخبار|latest|newest|today|news", re.I)
-_NEWS = re.compile(r"خبر|اخبار|مصاحبه|امروز|دیروز|انتخابات|جنگ|interview|news|today", re.I)
+_RECENT = re.compile(r"آخرین|جدیدترین|تازه[\u200c ]?ترین|اخیر|امروز|دیروز|این هفته|خبر|اخبار|قضیه|ماجرا|جدیدا|تازگی|"
+                     r"جنگ|حمله|تحریم|انتخابات|توافق|سرقت|(?<!\w)هک|لو رفت|latest|newest|today|news", re.I)
+_NEWS = re.compile(r"خبر|اخبار|مصاحبه|امروز|دیروز|انتخابات|جنگ|قضیه|ماجرا|اخیر|جدیدا|حمله|تحریم|سرقت|(?<!\w)هک|لو رفت|"
+                   r"interview|news|today", re.I)
+_HISTORY = re.compile(r"تاریخی|تاریخچه|ریشه|history", re.I)  # a question about the past must not be cut to this week
+# "قضیه" also means a theorem, and a student asks about those
+MATH = re.compile(r"فیثاغورس|تالس|ریاضی|هندسه|مشتق|انتگرال|مقدار میانگین|بولتزانو|اثبات|فرمول|(?<!\w)(?:حد|رول)(?!\w)")
 _YEAR = re.compile(r"(?<!\d)20\d\d(?!\d)")
 WIDENED = "⚠️ توی بازه‌ی اخیر چیزی نبود؛ بدون فیلتر تاریخ دوباره گشتم."
 
 
 def search_options(question: str) -> dict:
     """Tavily filters for a question about something current; empty for everything else."""
-    if not _RECENT.search(question):
+    if _HISTORY.search(question) or MATH.search(question) or not _RECENT.search(question):
         return {}
     if _NEWS.search(question):
         return {"topic": "news", "time_range": "week"}
@@ -132,8 +147,9 @@ TRUNCATED = "⚠️ جواب مدل به سقف طول رسید و ممکنه ن
 
 
 class WebSearch:
-    def __init__(self, search, llm, *, max_output_tokens: int):
+    def __init__(self, search, llm, *, max_output_tokens: int, backup=None):
         self.search, self.llm, self.max_output_tokens = search, llm, max_output_tokens
+        self.backup = backup  # a different model, asked only when the first one refuses
 
     def _query(self, question: str, today: str):
         """(search query, tokens). Falls back to the question itself: a poor query still beats no answer."""
@@ -211,6 +227,11 @@ class WebSearch:
                             + f"\n{item['url']}" for n, item in enumerate(results, 1))
         try:
             message = self.llm.chat_message(messages, self.max_output_tokens)
+            if self.backup and is_refusal(message["content"] or ""):
+                log.warning("The model refused; asking the backup model.")
+                first = message.get("tokens") or 0
+                message = self.backup.chat_message(messages, self.max_output_tokens)
+                message = dict(message, tokens=(message.get("tokens") or 0) + first)
         except Exception as exc:
             log.error("Model call for /web failed (%s: %s)", type(exc).__name__, exc)
             return AgentResult(MODEL_FAILED.format(reason=str(exc)[:200]) + "\n" + sources, "", False)

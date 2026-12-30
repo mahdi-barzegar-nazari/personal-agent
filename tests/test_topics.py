@@ -32,7 +32,7 @@ def assistant(tasks, script, web):
 def test_news_questions_are_searched_without_asking_the_model():
     for text in ("از دنیای هوش مصنوعی چه خبر؟", "چه خبر از بازار ارز", "اخبار امروز فناوری", "آخرین خبر المپیک"):
         assert is_news_question(text), text
-    for text in ("سلام چه خبر", "ساعت 9 خبرم کن", "از کارهام چه خبر", "از خودت چه خبر", "هوش مصنوعی رو دنبال کن"):
+    for text in ("سلام چه خبر", "ساعت 9 خبرم کن", "قضیه فیثاغورس رو توضیح بده", "از کارهام چه خبر", "از خودت چه خبر", "هوش مصنوعی رو دنبال کن"):
         assert not is_news_question(text), text
     web = Web()
     made = assistant(TimerTasks(), [], web)  # an empty script: any model call would fail
@@ -93,3 +93,10 @@ def test_digest_skips_links_already_sent():
     assert links == ["https://x.test/new"] and "x.test" in text and "old" not in llm.calls[0]["messages"][1]["content"]
     nothing = WebSearch(FakeSearch(items), ScriptedLLM([say("x")]), max_output_tokens=10)
     assert nothing.digest("م", "q", [i["url"] for i in items]) == ("", [])
+
+
+def test_a_refused_chat_answer_is_searched_instead():
+    web = Web()
+    made = assistant(TimerTasks(), [say("متأسفم، اما نمی‌توانم در این مورد کمکتان کنم.")], web)
+    assert made.handle(1, "کدهای اون دو مدل چی شد؟", [])[0] == ["جواب با لینک"]
+    assert is_news_question("کد های دو مدل جمنای سرقت شده؟") and is_news_question("راجب قضیه کریسمس بگو")

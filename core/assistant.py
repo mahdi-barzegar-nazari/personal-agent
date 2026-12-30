@@ -10,6 +10,7 @@ import re
 from datetime import date, datetime, timedelta
 
 from core import delivery, repeat, study
+from core.web import MATH, is_refusal
 from core.outgoing import Outgoing
 from core.repeat import TEHRAN
 from services.supabase_rest import StoreError
@@ -44,6 +45,10 @@ SYSTEM_PROMPT = (
     "- برنامه‌ی درس یا امتحان: study_plan. اگه تاریخ امتحان یا سرفصل‌ها معلوم نیست، اول بپرس؛ اگه گفت خودت بچین، "
     "مرحله‌های معمول (خوندن مفاهیم، تمرین، نمونه سؤال، مرور آخر) رو جلسه کن. برای عوض کردن برنامه‌ی تأییدنشده دوباره "
     "study_plan بزن. حذف کل برنامه: delete_plan با شماره‌ی یکی از جلسه‌هاش.\n"
+    "- درباره‌ی خودت: حداکثر 3 موضوع دنبال می‌کنی. خبرشون فقط همراه مرور صبح میاد (باید روشن باشه)، هر روز، و اگه "
+    "خبری نباشه می‌نویسی «خبر تازه‌ای نبود». زمان‌بندی دیگه‌ای برای موضوع‌ها هنوز نداری. کارها بین تلگرام و بله "
+    "مشترکن. اگه درباره‌ی امکاناتت مطمئن نیستی، بگو مطمئن نیستم.\n"
+    "- سؤال درباره‌ی خبرِ هک، سرقت، حمله یا جنگ کاملاً عادیه: رد نکن، web_search بزن.\n"
     "- اگه گفت یادآور کجا بیاد (تلگرام، بله، هر دو)، send_to رو بده. برای تنظیم کلیِ محل ارسال: delivery_settings.\n"
     "- «فلان موضوع رو دنبال کن»: follow_topic. قطع دنبال کردن: unfollow_topic. خبرِ موضوع‌های دنبال‌شده همین الان: "
     "topic_news.\n"
@@ -124,13 +129,14 @@ BUTTON_CANCEL = "لغو شد؛ چیزی عوض نشد."
 _CLAIM = re.compile(r"(ثبت|اضافه|حذف|تنظیم|عوض)\s*(شد|کردم|می‌کنم)|دکمه[\u200c ]?ی? تأیید|یادت می.?ندازم|دنبال(?:ش)? می.?کنم")
 # A question about the news is searched by CODE: asked to choose, the model once rewrote an old answer from memory
 # and added details of its own.
-_NEWS_ASK = re.compile(r"چه خبر\s+از\s+\S|\S\s+چه خبر|اخبار|آخرین خبر|خبر(?:های|ای)?[\u200c ]*(?:جدید|تازه|روز|مهم)")
+_NEWS_ASK = re.compile(r"چه خبر\s+از\s+\S|\S\s+چه خبر|اخبار|آخرین خبر|خبر(?:های|ای)?[\u200c ]*(?:جدید|تازه|روز|مهم)|"
+                       r"(?:^|\s)(?:قضیه|ماجرای?)\s|(?<!\w)(?:سرقت|هک|لو رفت).{0,15}(?:شده|کردن|کرده|رفته)")
 _NOT_NEWS = re.compile(r"خبرم|خبرش|خبر بده|خودت|سلام|خوبی|دیگه|کار|امتحان|لیست|یادآور|دنبال|اون|همون|همین")
 MAX_NEWS_QUESTION = 200
 
 
 def is_news_question(text: str) -> bool:
-    return len(text) <= MAX_NEWS_QUESTION and bool(_NEWS_ASK.search(text)) and not _NOT_NEWS.search(text)
+    return len(text) <= MAX_NEWS_QUESTION and bool(_NEWS_ASK.search(text)) and not (_NOT_NEWS.search(text) or MATH.search(text))
 
 
 def today_tehran() -> date:
@@ -283,6 +289,9 @@ class TaskAssistant:
 
         content, calls = message.get("content") or "", message.get("tool_calls") or []
         if not calls:
+            if self.web is not None and is_refusal(content):  # search and answer with sources instead
+                result = self.web.run(text)
+                return [result.text], result.answer or result.text
             if _CLAIM.search(content):  # the model talked like it saved something without calling a tool
                 content += "\n\n" + PENDING_NOTE
             elif "لیست" in content:  # it may be describing a proposal as saved
