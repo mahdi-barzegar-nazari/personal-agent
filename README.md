@@ -52,6 +52,7 @@ Required: `TELEGRAM_BOT_TOKEN`, `OWNER_TELEGRAM_ID`, `WEBHOOK_SECRET`, `SUPABASE
 | Optional | Enables |
 |---|---|
 | `TAVILY_API_KEYS` | web answers and followed topics |
+| `GEMINI_API_KEYS`, `GEMINI_MODEL` | Gemini writes web and news answers, Groq is the fallback |
 | `TICK_SECRET` | reminders and the morning brief (16+ random characters) |
 | `BALE_BOT_TOKEN`, `OWNER_BALE_ID` | Bale |
 | `GITHUB_TOKEN` (read-only) and `GITHUB_REPOS`, both or neither | `/agent`, `/duo` evidence |
@@ -63,7 +64,8 @@ Tuning variables and their defaults are listed in `.env.example`.
 - Only the owner's id is answered, in a private chat. Webhooks and the timer each require a secret.
 - Keys live only in environment variables and are redacted from logs. Web pages, files and model output are treated as
   data, never as instructions.
-- Your messages and tasks pass through the services you configure: Groq, Supabase, Tavily, Telegram and Bale.
+- Your messages and tasks pass through the services you configure: Groq, Supabase, Tavily, Gemini, Telegram and Bale. On Gemini's free tier Google may use
+  prompts to improve its products.
 
 ## Tests
 

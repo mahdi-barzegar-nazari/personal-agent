@@ -61,6 +61,8 @@ class Settings:
     github_repos: tuple = ()  # allow-list, "owner/name"
     agent_max_steps: int = 6
     tavily_keys: tuple = field(default=(), repr=False)  # optional: enables /web
+    gemini_keys: tuple = field(default=(), repr=False)  # optional: writes web and news answers
+    gemini_models: tuple = ("gemini-3.5-flash-lite",)
     bale_token: str = field(default="", repr=False)  # optional: Bale as a second door
     bale_owner_id: str = ""
     tick_secret: str = field(default="", repr=False)  # optional: enables reminders and the brief
@@ -89,6 +91,8 @@ class Settings:
             tavily_keys=parse_keys(env.get("TAVILY_API_KEYS"), env.get("TAVILY_API_KEY")),
             tick_secret=env.get("TICK_SECRET", "").strip(),
             bale_token=env.get("BALE_BOT_TOKEN", "").strip(),
+            gemini_keys=parse_keys(env.get("GEMINI_API_KEYS"), env.get("GEMINI_API_KEY")),
+            gemini_models=parse_keys(env.get("GEMINI_MODEL")) or ("gemini-3.5-flash-lite",),
             bale_owner_id=env.get("OWNER_BALE_ID", "").strip(),
             critic_models=parse_keys(env.get("CRITIC_MODEL")) or DEFAULT_CRITIC_MODELS,
             duo_max_rounds=_env_int(env, "DUO_MAX_ROUNDS", 2, 1, 5),

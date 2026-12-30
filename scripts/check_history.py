@@ -15,6 +15,7 @@ PATTERNS = {
     "Supabase secret": r"sb_secret_[A-Za-z0-9_-]{15,}",
     "GitHub token": r"github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{30,}",
     "bot token": r"\d{6,12}:[A-Za-z0-9_-]{30,}",
+    "Google key": r"AIza[A-Za-z0-9_-]{30,}",
     "JWT": r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
     "timer secret": r"'X-Tick-Secret', '(?!PUT_)[A-Za-z0-9_-]{16,}'",
 }

@@ -27,7 +27,7 @@ from core.selftest import SelfTest  # noqa: E402
 from core.web import WebSearch  # noqa: E402
 from services import bale, telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
-from services.llm import GroqClient  # noqa: E402
+from services.llm import GEMINI_BASE_URL, FirstOf, GroqClient  # noqa: E402
 from services.memory import Memory, Usage  # noqa: E402
 from services.store import SupabaseStore  # noqa: E402
 from services.supabase_rest import RestClient  # noqa: E402
@@ -120,9 +120,13 @@ def _build_deps():
         evidence=EvidenceBuilder(duo_reader, settings.github_repos[0]) if duo_reader else None,
         max_rounds=settings.duo_max_rounds, notify=notify,
     )
+    gemini = None
+    if settings.gemini_keys:  # only for web and news answers; tasks and chat stay on Groq
+        gemini = GroqClient(settings.gemini_keys, settings.gemini_models, base_url=GEMINI_BASE_URL, deadline=30)
     web = None
     if settings.tavily_keys:
-        web = WebSearch(TavilyClient(settings.tavily_keys), llm, max_output_tokens=settings.max_output_tokens,
+        writer = FirstOf(gemini, llm) if gemini else llm
+        web = WebSearch(TavilyClient(settings.tavily_keys), writer, max_output_tokens=settings.max_output_tokens,
                         backup=GroqClient(settings.groq_keys, settings.critic_models,
                                           reasoning_effort=settings.reasoning_effort))
     tasks = TaskStore(rest)
@@ -161,7 +165,7 @@ def _build_deps():
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
-                        tasks=tasks,
+                        tasks=tasks, gemini=gemini,
                         timer_owner=settings.owner_id, timer_on=settings.reminders_enabled, bale_check=bale_check)
     responder = Responder(
         llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web, assistant=assistant, bale_setup=bale_setup,

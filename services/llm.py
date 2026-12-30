@@ -193,3 +193,20 @@ class GroqClient:
             except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
                 last = type(exc).__name__
         raise LLMError(f"could not list models ({last})")
+
+
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"  # Google's OpenAI-compatible endpoint
+
+
+class FirstOf:
+    """Asks the first client; if it cannot answer at all, the second one. The message says when that happened."""
+
+    def __init__(self, first, second, first_name: str = "Gemini"):
+        self.first, self.second, self.first_name = first, second, first_name
+
+    def chat_message(self, messages: list, max_tokens: int, tools=None, start=None) -> dict:
+        try:
+            return self.first.chat_message(messages, max_tokens, tools=tools, start=start)
+        except LLMError as exc:
+            message = self.second.chat_message(messages, max_tokens, tools=tools, start=start)
+            return dict(message, fallback=f"{self.first_name}: {str(exc)[:160]}")

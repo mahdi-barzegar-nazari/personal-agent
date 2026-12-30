@@ -245,7 +245,9 @@ class WebSearch:
             lines.append(TRUNCATED)
         if widened:
             lines.append(WIDENED)
-        footer = f"🔎 {query}"
+        if message.get("fallback"):
+            lines.append(f"⚠️ {message['fallback']} ← جواب رو مدل دیگه نوشت")
+        footer = f"🔎 {query} | {str(message.get('model', '')).split('/')[-1]}"
         if searches > 1:
             footer += f" | {searches} جستجوی Tavily"
         if tokens:
