@@ -56,6 +56,7 @@ def test_the_transcriber_sends_a_multipart_request_and_rotates_keys():
         _, path, headers, body = server.requests[-1]
         assert path == "/audio/transcriptions" and "multipart/form-data" in headers["Content-Type"]
         assert b'filename="voice.ogg"' in body and b"AUDIO" in body and b"whisper-large-v3" in body
+        assert speech.HINT.encode() in body
     finally:
         server.close()
 
@@ -90,3 +91,11 @@ def test_the_listener_downloads_from_its_messenger_and_hides_the_token(monkeypat
         make_listener("secret-token", Heard())({"file_id": "F"})
     assert "secret-token" not in str(info.value) and "HTTP 400" in str(info.value)
     assert FAILED.split("(")[0] in str(info.value)
+
+
+def test_an_echo_of_the_hint_counts_as_silence():
+    server = StubServer(lambda m, p, h, b: (200, json.dumps({"text": speech.HINT[:40]}).encode()))
+    try:
+        assert speech.Transcriber(("k",), base=server.url).transcribe(b"x", "voice.ogg") == ""
+    finally:
+        server.close()

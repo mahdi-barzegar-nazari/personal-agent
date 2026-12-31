@@ -10,6 +10,11 @@ import wave
 
 log = logging.getLogger("agent.speech")
 
+# The everyday vocabulary of a reminder assistant. Whisper leans towards these words when a sound is unclear (it can
+# take «نه» for «نو»). Keep it short: the model accepts only a small prompt.
+HINT = ("دستور محاوره‌ای فارسی به دستیار: یادم بنداز، خبرم کن، ساعت هشت، نه، ده، صبح، شب، فردا، شنبه تا جمعه، "
+        "امتحان، کلاس، جلسه، هر روز، هر هفته، عوض کن، حذف کن.")
+
 BASE_URL = "https://api.groq.com/openai/v1"
 MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")  # the first is more accurate, both are free-tier models
 ACCEPTED = ("flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm")
@@ -56,14 +61,15 @@ class Transcriber:
             for step in range(len(self.keys)):
                 index = (offset + step) % len(self.keys)
                 body, content_type = _form({"model": model, "language": self.language, "response_format": "json",
-                                            "temperature": "0"}, name, data)
+                                            "temperature": "0", "prompt": HINT}, name, data)
                 request = urllib.request.Request(
                     f"{self.base}/audio/transcriptions", data=body, method="POST",
                     headers={"Authorization": f"Bearer {self.keys[index]}", "Content-Type": content_type,
                              "User-Agent": "personal-agent/0.4"})
                 try:
                     with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                        return str(json.loads(response.read(1_000_000))["text"]).strip()
+                        text = str(json.loads(response.read(1_000_000))["text"]).strip()
+                    return "" if len(text) > 20 and text in HINT else text  # on silence it may just echo the hint
                 except urllib.error.HTTPError as exc:
                     failures.append(f"HTTP {exc.code}")
                     if exc.code == 404:
