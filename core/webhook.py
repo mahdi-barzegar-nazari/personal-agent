@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from core import auth
+from core.outgoing import Send
 from core.voice import HEARD, VoiceError
 
 log = logging.getLogger("agent.webhook")
@@ -128,7 +129,12 @@ def _button(deps: Deps, query: dict, update_id) -> int:
         deps.answer(callback_id, alert)
     except Exception as exc:  # only the spinner: not worth failing the request
         log.error("Answering the button failed (%s).", type(exc).__name__)
-    if text is not None:
+    if isinstance(text, Send):
+        try:
+            deps.send(chat["id"], text.reply)
+        except Exception as exc:
+            log.error("Could not send what a button asked for (%s: %s).", type(exc).__name__, exc)
+    elif text is not None:
         try:
             deps.edit(chat["id"], message_id, text)
         except Exception as exc:

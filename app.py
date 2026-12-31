@@ -22,11 +22,12 @@ from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
 from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT, Duo  # noqa: E402
 from core.evidence import EvidenceBuilder  # noqa: E402
+from core.reader import Reader  # noqa: E402
 from core.scheduler import Scheduler  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from core.voice import make_listener  # noqa: E402
 from core.web import WebSearch  # noqa: E402
-from services import bale, telegram_api, telegram_format  # noqa: E402
+from services import bale, fetch, telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
 from services.llm import GEMINI_BASE_URL, FirstOf, GroqClient  # noqa: E402
 from services.speech import Transcriber, silence  # noqa: E402
@@ -63,7 +64,7 @@ def _delivery(settings):
     return progress, broadcast
 
 
-def _bale_deps(settings, store, responder, assistant, came_from, transcriber):
+def _bale_deps(settings, store, responder, assistant, came_from, transcriber, decorate):
     """The same assistant behind Bale: replies go to the Bale chat, everything is stored under the Telegram owner."""
     def answer_message(_, text):
         came_from("bale")
@@ -77,7 +78,7 @@ def _bale_deps(settings, store, responder, assistant, came_from, transcriber):
         owner_id=settings.bale_owner,
         webhook_secret=bale.webhook_token(settings.webhook_secret),
         store=bale_door.BaleStore(store),
-        send=lambda chat_id, reply: bale.send_reply(settings.bale_token, chat_id, reply),
+        send=lambda chat_id, reply: bale.send_reply(settings.bale_token, chat_id, decorate(reply)),
         listen=make_listener(settings.bale_token, transcriber, api=bale.API),
         respond=answer_message,
         press=press,
@@ -133,6 +134,18 @@ def _build_deps():
                         backup=GroqClient(settings.groq_keys, settings.critic_models,
                                           reasoning_effort=settings.reasoning_effort))
     tasks = TaskStore(rest)
+
+    def send_file(data, name, caption):
+        if settings.bale_owner and settings.bale_token and bale_door.from_bale.get():
+            telegram_api.send_document(settings.bale_token, settings.bale_owner, data, name, caption, api=bale.API)
+        else:
+            telegram_api.send_document(settings.telegram_token, settings.owner_id, data, name, caption)
+
+    reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
+                    extractor=TavilyClient(settings.tavily_keys) if settings.tavily_keys else None)
+
+    def decorate(reply):
+        return reader.with_open_buttons(settings.owner_id, reply)
     transcriber = Transcriber(settings.groq_keys)
 
     def speech_check():
@@ -150,7 +163,7 @@ def _build_deps():
             return "توکن OK" if settings.bale_owner else "توکن OK، ولی OWNER_BALE_ID تنظیم نشده"
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
                               reminders_on=settings.reminders_enabled, web=web,
-                              bale_ready=bool(settings.bale_token and settings.bale_owner),
+                              bale_ready=bool(settings.bale_token and settings.bale_owner), reader=reader,
                               door=lambda: "bale" if bale_door.from_bale.get() else "telegram")
 
     two_doors = bool(settings.bale_token and settings.bale_owner)
@@ -170,7 +183,8 @@ def _build_deps():
     def telegram_press(chat_id, data):
         came_from("telegram")
         return assistant.press(chat_id, data)
-    scheduler = Scheduler(tasks, broadcast, settings.owner_id, 
+    scheduler = Scheduler(tasks, lambda chat_id, reply, target="both": broadcast(chat_id, decorate(reply), target),
+                          settings.owner_id, 
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
@@ -186,7 +200,7 @@ def _build_deps():
         owner_id=settings.owner_id,
         webhook_secret=settings.webhook_secret,
         store=store,
-        send=lambda chat_id, reply: telegram_format.send_reply(settings.telegram_token, chat_id, reply),
+        send=lambda chat_id, reply: telegram_format.send_reply(settings.telegram_token, chat_id, decorate(reply)),
         # with only one messenger there is no "where was I last" to remember
         respond=telegram_message if two_doors else responder.respond,
         press=telegram_press if two_doors else assistant.press,
@@ -198,7 +212,7 @@ def _build_deps():
         answer=lambda callback_id, alert="": telegram_api.answer_callback(settings.telegram_token, callback_id, alert),
     )
     if settings.bale_token and settings.bale_owner:
-        deps.bale = _bale_deps(settings, store, responder, assistant, came_from, transcriber)
+        deps.bale = _bale_deps(settings, store, responder, assistant, came_from, transcriber, decorate)
     elif settings.bale_token:
         def hello(body):
             ids = bale_door.sender_id_of(body)

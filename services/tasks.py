@@ -9,6 +9,7 @@ from services.supabase_rest import RestClient, StoreError
 TASKS = "agent_tasks"
 SETTINGS = "agent_settings"
 TOPICS = "agent_topics"
+LINKS = "agent_links"
 RETURN = "return=representation"
 DETAILS = "note,repeat_minutes,repeat_night,replaces,plan,send_to"
 
@@ -212,3 +213,33 @@ class TaskStore:
 
     def save_seen(self, chat_id: int, topic_id: int, seen: list) -> None:
         self._topic_rows("PATCH", self._topic(chat_id, topic_id, "open"), {"seen": seen})
+
+    # ----- links shown to the owner -----
+    def _links(self, method: str, path: str, payload=None) -> list:
+        status, text = self.rest.request(method, path, payload, prefer=None if method == "GET" else RETURN)
+        if status not in (200, 201):
+            raise StoreError(f"HTTP {status}: {text}")
+        try:
+            return json.loads(text)
+        except (ValueError, TypeError):
+            raise StoreError("unreadable answer from the database") from None
+
+    def save_links(self, chat_id: int, urls: list, kind: str = "news") -> list:
+        """Ids in the order of the urls. Links older than a month are dropped on the way."""
+        now = datetime.now(timezone.utc)
+        batch = int(now.timestamp() * 1000)
+        rows = [{"chat_id": int(chat_id), "batch": batch, "kind": kind, "url": url} for url in urls]
+        saved = self._links("POST", f"/{LINKS}", rows)
+        old = _utc(now - timedelta(days=30))
+        self.rest.request("DELETE", f"/{LINKS}?chat_id=eq.{int(chat_id)}&created_at=lt.{old}", prefer=None)
+        return [int(row["id"]) for row in sorted(saved, key=lambda row: row["id"])]
+
+    def link(self, chat_id: int, link_id: int):
+        rows = self._links("GET", f"/{LINKS}?select=url&id=eq.{int(link_id)}&chat_id=eq.{int(chat_id)}")
+        return rows[0]["url"] if rows else None
+
+    def latest_links(self, chat_id: int) -> list:
+        """The links under the last message that had sources, in their order."""
+        rows = self._links("GET", f"/{LINKS}?select=url,batch&chat_id=eq.{int(chat_id)}&kind=eq.news"
+                                  "&order=batch.desc,id.asc&limit=20")
+        return [row["url"] for row in rows if row["batch"] == rows[0]["batch"]] if rows else []

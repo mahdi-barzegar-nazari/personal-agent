@@ -47,6 +47,27 @@ class TavilyClient:
                 failures.append(f"کلید {index + 1}: {exc}")
         raise SearchError("، ".join(sorted(failures)))
 
+    def extract(self, url: str) -> str:
+        """The text of one page, for sites that refuse a plain fetch or need JavaScript."""
+        offset, failures = random.randrange(len(self.keys)), []
+        for step in range(len(self.keys)):
+            key = self.keys[(offset + step) % len(self.keys)]
+            request = urllib.request.Request(
+                f"{self.base}/extract", data=json.dumps({"urls": [url], "extract_depth": "basic"}).encode(),
+                method="POST", headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                        "User-Agent": USER_AGENT})
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout + 15) as response:
+                    results = json.loads(response.read(4 * MAX_RESPONSE_BYTES))["results"]
+                return str(results[0]["raw_content"]) if results else ""
+            except urllib.error.HTTPError as exc:
+                failures.append(f"HTTP {exc.code}")
+                if exc.code not in _HINTS and exc.code < 500:
+                    break
+            except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, IndexError) as exc:
+                failures.append(type(exc).__name__)
+        raise SearchError("، ".join(failures))
+
     def _search_with(self, key: str, query: str, topic, time_range, max_results: int) -> list:
         payload = {"query": query, "search_depth": "basic", "max_results": max_results,
                    "include_published_date": True}

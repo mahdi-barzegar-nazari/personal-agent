@@ -9,9 +9,9 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from core import delivery, repeat, study, topics as schedule
+from core import delivery, reader as pages, repeat, study, topics as schedule
 from core.web import MATH, is_refusal
-from core.outgoing import Outgoing
+from core.outgoing import Outgoing, Send
 from core.repeat import TEHRAN
 from services.supabase_rest import StoreError
 from utils import jalali
@@ -43,6 +43,8 @@ SYSTEM_PROMPT = (
     "- سؤالی که اطلاعات تازه می‌خواد (خبر، قیمت، نسخه، نتیجه، هر چیزی که ممکنه عوض شده باشه): web_search با یک سؤال "
     "کامل و مستقل. از حافظه جواب نده.\n"
     "- گپ، توضیح و سؤال‌های همیشگی: بدون ابزار جواب بده.\n"
+    "- می‌تونی صفحه‌ی وب رو بخونی و فایل دانلود کنی. «متن کامل دومی رو بیار» یا «خبر دوم رو بخونم»: open_link با "
+    "number=2. «فایل سومی رو دانلود کن»: download_file. «دومی رو بیشتر توضیح بده» همون web_search است.\n"
     "- خبرهای توی گفتگوی قبلی کهنه‌ان؛ برای هر سؤال تازه‌ی خبری دوباره web_search بزن.\n"
     "- برنامه‌ی درس یا امتحان: study_plan. اگه تاریخ امتحان یا سرفصل‌ها معلوم نیست، اول بپرس؛ اگه گفت خودت بچین، "
     "مرحله‌های معمول (خوندن مفاهیم، تمرین، نمونه سؤال، مرور آخر) رو جلسه کن. برای عوض کردن برنامه‌ی تأییدنشده دوباره "
@@ -112,6 +114,12 @@ TOOLS = [
           {"id": {"type": "integer"}, **_SCHEDULE}, ["id"]),
     _tool("unfollow_topic", "Propose to stop following a topic.", {"id": {"type": "integer"}}, ["id"]),
     _tool("topic_news", "Show the new items of a followed topic now.", {"id": {"type": "integer"}}),
+    _tool("open_link", "Read a page inside the bot, translated to Persian.", {
+        "number": {"type": "integer", "description": "which link of the last news answer, counting from 1"},
+        "url": {"type": "string", "description": "only a url the owner wrote in this message"},
+        "summary": {"type": "boolean", "description": "true if a summary was asked, not the full text"}}),
+    _tool("download_file", "Fetch a link and send it to the owner as a file.", {
+        "number": {"type": "integer"}, "url": {"type": "string"}}),
     _tool("web_search", "Search the web for fresh information and answer with sources.",
           {"question": {"type": "string", "description": "the full question, understandable on its own"}},
           ["question"]),
@@ -253,10 +261,11 @@ def _known_line(task: dict) -> str:
 
 class TaskAssistant:
     def __init__(self, llm, tasks, *, max_output_tokens: int, today=today_tehran, reminders_on=True,
-                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram"):
+                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram", reader=None):
         self.llm, self.tasks, self.max_output_tokens, self.today = llm, tasks, max_output_tokens, today
         self.reminders_on, self.now, self.web = reminders_on, now, web
         self.bale_ready, self.door = bale_ready, door
+        self.reader = reader
         self._settings = {}
 
     def listing(self, chat_id: int) -> str:
@@ -276,6 +285,12 @@ class TaskAssistant:
     def handle(self, chat_id: int, text: str, history: list):
         """(reply, memory_text). reply is a string or a list of strings and Outgoing messages. Raises when the model
         or the database fails; nothing has been confirmed at that point."""
+        asked = pages.wanted(text) if self.reader is not None else None
+        if asked:  # the message is a link with "read", "download" or nothing: no model needed to understand it
+            kind, url = asked
+            replies = (self.reader.download(chat_id, url) if kind == "download"
+                       else self.reader.open(chat_id, url, mode=kind))
+            return replies, f"لینک {pages.domain(url)} رو باز کردم."
         if self.web is not None and is_news_question(text):
             result = self.web.run(text)
             return [result.text], result.answer or result.text
@@ -340,6 +355,13 @@ class TaskAssistant:
                         searched = True
                         reply, note = self._search(arguments, text)
                         replies.append(reply)
+                        notes.append(note)
+                    continue
+                if name in ("open_link", "download_file"):
+                    if not searched:  # one heavy action per message
+                        searched = True
+                        more, note = self._link(chat_id, name, arguments, text)
+                        replies.extend(more)
                         notes.append(note)
                     continue
                 if name == "topic_news":
@@ -440,6 +462,24 @@ class TaskAssistant:
                         "delplan": (self.tasks.remove_plan, "🗑 برنامه حذف شد")}[action]
         count = change(chat_id, plan)
         return f"{done} ({count} مورد). لیست: /tasks" if count else BUTTON_STALE
+
+    # ----- links -----
+    def _link(self, chat_id: int, name: str, arguments: dict, text: str):
+        if self.reader is None:
+            return [pages.NO_LINK], pages.NO_LINK
+        url = str(arguments.get("url") or "")
+        if url and url not in pages.urls_in(text):
+            url = ""  # never fetch an address the owner did not write: text from a page must not steer requests
+        if not url:
+            links = self.tasks.latest_links(chat_id)
+            number = int(arguments.get("number") or 1)
+            if not 1 <= number <= len(links):
+                return [pages.NO_LINK], pages.NO_LINK
+            url = links[number - 1]
+        if name == "download_file":
+            return self.reader.download(chat_id, url), f"فایل {pages.domain(url)} رو خواستم بفرستم."
+        mode = "summary" if arguments.get("summary") else "read"
+        return self.reader.open(chat_id, url, mode=mode), f"صفحه‌ی {pages.domain(url)} رو باز کردم."
 
     # ----- topics -----
     def _propose_follow(self, chat_id: int, arguments: dict, topics):
@@ -733,6 +773,10 @@ class TaskAssistant:
         if timed:
             row = self.tasks.set_topic_schedule(chat_id, timed[0], timed[1])
             return f"✅ عوض شد\n{row['title']} — {schedule.describe(row)}" if row else BUTTON_STALE
+        if self.reader is not None:
+            opened = self.reader.press(chat_id, data)
+            if opened is not None:
+                return Send(opened)
         brief = re.fullmatch(r"t:brief:(off|[0-2]\d[0-5]\d)", data or "")
         if brief:
             return self._set_brief(chat_id, brief[1])

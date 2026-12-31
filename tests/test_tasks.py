@@ -29,6 +29,9 @@ class FakeTasks:
     def settings(self, chat_id):
         return {}
 
+    def latest_links(self, chat_id):
+        return list(getattr(self, "news_links", []))
+
     def topics(self, chat_id):
         return [dict(t) for t in getattr(self, "followed", {}).values() if t["status"] == "open"]
 

@@ -105,6 +105,7 @@ class SelfTest:
             raise RuntimeError("چیزی نوشته شد ولی حذف نشد")
         self.tasks.open_tasks(SENTINEL_CHAT)  # reads every column, so a missing migration shows up here
         self.tasks.topics(SENTINEL_CHAT)
+        self.tasks.latest_links(SENTINEL_CHAT)
         return "نوشتن و حذف OK"
 
     def _timer(self):

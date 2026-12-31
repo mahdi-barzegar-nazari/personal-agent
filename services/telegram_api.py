@@ -3,6 +3,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 from utils.log import redact
 
@@ -97,3 +98,22 @@ def download(token: str, file_path: str, limit: int, api: str = None) -> bytes:
     if len(data) > limit:
         raise TelegramError("download failed: file too large")
     return data
+
+
+def send_document(token: str, chat_id: int, data: bytes, name: str, caption: str = "", api: str = None) -> None:
+    boundary = uuid.uuid4().hex
+    fields = {"chat_id": str(chat_id), "caption": caption[:1000]}
+    body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                    for key, value in fields.items())
+    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+             "Content-Type: application/octet-stream\r\n\r\n").encode() + data
+    body += f"\r\n--{boundary}--\r\n".encode()
+    request = urllib.request.Request(f"{api or API}/bot{token}/sendDocument", data=body, method="POST",
+                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            response.read(100_000)
+    except urllib.error.HTTPError as exc:
+        raise TelegramError(f"sendDocument failed: HTTP {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise TelegramError(f"sendDocument failed: {type(exc).__name__}") from None

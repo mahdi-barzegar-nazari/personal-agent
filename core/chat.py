@@ -8,6 +8,7 @@ A model failure gets an honest message and is not retried automatically, because
 import logging
 
 from core import commands
+from core import reader as pages
 from core.outgoing import Outgoing
 from services.supabase_rest import StoreError
 
@@ -44,6 +45,8 @@ WEB_OFF = "جستجوی وب خاموشه: TAVILY_API_KEYS رو توی ورسل 
 WEB_USAGE = "سؤالت رو بنویس. مثال:\n/web آخرین نسخه‌ی پایتون چیه؟"
 MAX_WEB_QUERY_CHARS = 400
 BALE_OFF = "بله تنظیم نشده: BALE_BOT_TOKEN رو توی ورسل بذار و دوباره دیپلوی کن."
+LINK_USAGE = "یه لینک بده. مثال:\n/read https://example.com/article\n/get https://example.com/file.pdf"
+LINK_FAILED = "باز کردن لینک نشد. /selftest رو بزن. علت: {reason}"
 TASKS_OFF = "کارها در دسترس نیست."
 TASKS_FAILED = "نتونستم لیست کارها رو بخونم. /selftest رو بزن. علت: {reason}"
 TASKS_UNAVAILABLE = "\n\n⚠️ بخش کارها الان در دسترس نیست (/selftest رو بزن)؛ چیزی ثبت نشد."
@@ -84,6 +87,8 @@ class Responder:
             return self._run_duo(chat_id, text)
         if cmd == "/bale_setup":
             return self.bale_setup() if self.bale_setup else BALE_OFF
+        if cmd in ("/read", "/get"):
+            return self._link(chat_id, cmd, text)
         if cmd == "/delivery":
             if self.assistant is None:
                 return TASKS_OFF
@@ -156,6 +161,20 @@ class Responder:
     def _rtl(self, text: str) -> str:
         parts = text.strip().split(maxsplit=1)
         return parts[1] if len(parts) > 1 and parts[1].strip() else RTL_USAGE
+
+    def _link(self, chat_id: int, cmd: str, text: str):
+        reader = getattr(self.assistant, "reader", None)
+        urls = pages.urls_in(text)
+        if reader is None or len(urls) != 1:
+            return LINK_USAGE
+        count, early = self._gate(chat_id, urls[0])
+        if early:
+            return early
+        try:
+            return reader.download(chat_id, urls[0]) if cmd == "/get" else reader.open(chat_id, urls[0])
+        except Exception as exc:
+            log.error("Could not open a link (%s: %s)", type(exc).__name__, exc)
+            return LINK_FAILED.format(reason=str(exc)[:MAX_REASON_CHARS])
 
     def _tasks(self, chat_id: int) -> str:
         if self.assistant is None:
