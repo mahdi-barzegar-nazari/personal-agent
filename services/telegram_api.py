@@ -43,7 +43,12 @@ def call(token: str, method: str, payload: dict, timeout: float = 10, api: str =
 
 
 def keyboard(buttons, copies=(), more=()) -> dict:
-    rows = [[{"text": label, "callback_data": data} for label, data in row] for row in (buttons, *more) if row]
+    def button(label, data):  # data: callback data, or {"copy": text} for a copy-to-clipboard button
+        if isinstance(data, dict):
+            return {"text": label, "copy_text": {"text": data["copy"]}}
+        return {"text": label, "callback_data": data}
+
+    rows = [[button(*item) for item in row] for row in (buttons, *more) if row]
     copy = [{"text": f"📋 {label}", "copy_text": {"text": text}} for label, text in copies]
     return {"inline_keyboard": rows + [copy[i:i + 2] for i in range(0, len(copy), 2)]}
 

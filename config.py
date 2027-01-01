@@ -63,6 +63,7 @@ class Settings:
     tavily_keys: tuple = field(default=(), repr=False)  # optional: enables /web
     gemini_keys: tuple = field(default=(), repr=False)  # optional: writes web and news answers
     gemini_models: tuple = ("gemini-3.5-flash-lite",)
+    youtube_keys: tuple = field(default=(), repr=False)  # optional: YouTube Data API v3
     bale_token: str = field(default="", repr=False)  # optional: Bale as a second door
     bale_owner_id: str = ""
     tick_secret: str = field(default="", repr=False)  # optional: enables reminders and the brief
@@ -91,6 +92,7 @@ class Settings:
             tavily_keys=parse_keys(env.get("TAVILY_API_KEYS"), env.get("TAVILY_API_KEY")),
             tick_secret=env.get("TICK_SECRET", "").strip(),
             bale_token=env.get("BALE_BOT_TOKEN", "").strip(),
+            youtube_keys=parse_keys(env.get("YOUTUBE_API_KEYS"), env.get("YOUTUBE_API_KEY")),
             gemini_keys=parse_keys(env.get("GEMINI_API_KEYS"), env.get("GEMINI_API_KEY")),
             gemini_models=parse_keys(env.get("GEMINI_MODEL")) or ("gemini-3.5-flash-lite",),
             bale_owner_id=env.get("OWNER_BALE_ID", "").strip(),

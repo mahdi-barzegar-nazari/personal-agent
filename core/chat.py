@@ -9,6 +9,7 @@ import logging
 
 from core import commands
 from core import reader as pages
+from core import youtube as tube
 from core.outgoing import Outgoing
 from services.supabase_rest import StoreError
 
@@ -45,6 +46,7 @@ WEB_OFF = "جستجوی وب خاموشه: TAVILY_API_KEYS رو توی ورسل 
 WEB_USAGE = "سؤالت رو بنویس. مثال:\n/web آخرین نسخه‌ی پایتون چیه؟"
 MAX_WEB_QUERY_CHARS = 400
 BALE_OFF = "بله تنظیم نشده: BALE_BOT_TOKEN رو توی ورسل بذار و دوباره دیپلوی کن."
+YOUTUBE_USAGE = "چی رو توی یوتیوب بگردم؟ مثال:\n/yt آموزش پایتون"
 LINK_USAGE = "یه لینک بده. مثال:\n/read https://example.com/article\n/get https://example.com/file.pdf"
 LINK_FAILED = "باز کردن لینک نشد. /selftest رو بزن. علت: {reason}"
 TASKS_OFF = "کارها در دسترس نیست."
@@ -87,6 +89,8 @@ class Responder:
             return self._run_duo(chat_id, text)
         if cmd == "/bale_setup":
             return self.bale_setup() if self.bale_setup else BALE_OFF
+        if cmd == "/yt":
+            return self._youtube(chat_id, text)
         if cmd in ("/read", "/get"):
             return self._link(chat_id, cmd, text)
         if cmd == "/delivery":
@@ -175,6 +179,19 @@ class Responder:
         except Exception as exc:
             log.error("Could not open a link (%s: %s)", type(exc).__name__, exc)
             return LINK_FAILED.format(reason=str(exc)[:MAX_REASON_CHARS])
+
+    def _youtube(self, chat_id: int, text: str):
+        youtube = getattr(self.assistant, "youtube", None)
+        if youtube is None:
+            return tube.OFF
+        parts = text.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            return YOUTUBE_USAGE
+        count, early = self._gate(chat_id, parts[1])
+        if early:
+            return early
+        urls = pages.urls_in(parts[1])
+        return (urls and youtube.open_link(urls[0])) or youtube.search(parts[1])
 
     def _tasks(self, chat_id: int) -> str:
         if self.assistant is None:

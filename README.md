@@ -58,6 +58,7 @@ Required: `TELEGRAM_BOT_TOKEN`, `OWNER_TELEGRAM_ID`, `WEBHOOK_SECRET`, `SUPABASE
 |---|---|
 | `TAVILY_API_KEYS` | web answers and followed topics |
 | `GEMINI_API_KEYS`, `GEMINI_MODEL` | Gemini writes web and news answers, Groq is the fallback |
+| `YOUTUBE_API_KEY` | YouTube search, channels, video details and thumbnails |
 | `TICK_SECRET` | reminders and the morning brief (16+ random characters) |
 | `BALE_BOT_TOKEN`, `OWNER_BALE_ID` | Bale |
 | `GITHUB_TOKEN` (read-only) and `GITHUB_REPOS`, both or neither | `/agent`, `/duo` evidence |

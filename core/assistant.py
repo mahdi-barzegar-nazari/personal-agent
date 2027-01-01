@@ -9,7 +9,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from core import delivery, reader as pages, repeat, study, topics as schedule
+from core import delivery, reader as pages, repeat, study, topics as schedule, youtube as tube
 from core.web import MATH, is_refusal
 from core.outgoing import Outgoing, Send
 from core.repeat import TEHRAN
@@ -43,6 +43,7 @@ SYSTEM_PROMPT = (
     "- سؤالی که اطلاعات تازه می‌خواد (خبر، قیمت، نسخه، نتیجه، هر چیزی که ممکنه عوض شده باشه): web_search با یک سؤال "
     "کامل و مستقل. از حافظه جواب نده.\n"
     "- گپ، توضیح و سؤال‌های همیشگی: بدون ابزار جواب بده.\n"
+    "- هر چیزی درباره‌ی یوتیوب (ویدیو، آهنگ، کانال، آخرین ویدیو، لینک): ابزار youtube، نه web_search.\n"
     "- می‌تونی صفحه‌ی وب رو بخونی و هر فایلی (عکس، ویدیو، apk و...) رو از لینک مستقیم تا 50 مگابایت بفرستی. «متن کامل دومی رو بیار» یا «خبر دوم رو بخونم»: open_link با "
     "number=2. «فایل سومی رو دانلود کن»: download_file. «دومی رو بیشتر توضیح بده» همون web_search است.\n"
     "- خبرهای توی گفتگوی قبلی کهنه‌ان؛ برای هر سؤال تازه‌ی خبری دوباره web_search بزن.\n"
@@ -114,6 +115,10 @@ TOOLS = [
           {"id": {"type": "integer"}, **_SCHEDULE}, ["id"]),
     _tool("unfollow_topic", "Propose to stop following a topic.", {"id": {"type": "integer"}}, ["id"]),
     _tool("topic_news", "Show the new items of a followed topic now.", {"id": {"type": "integer"}}),
+    _tool("youtube", "Find videos or a channel on YouTube: links, dates, views, thumbnails.", {
+        "action": {"type": "string", "enum": ["search", "channel"],
+                   "description": "channel = a channel and its newest videos; search = find videos"},
+        "query": {"type": "string", "description": "channel name, or what to search for"}}, ["action", "query"]),
     _tool("open_link", "Read a page inside the bot, translated to Persian.", {
         "number": {"type": "integer", "description": "which link of the last news answer, counting from 1"},
         "url": {"type": "string", "description": "only a url the owner wrote in this message"},
@@ -261,11 +266,11 @@ def _known_line(task: dict) -> str:
 
 class TaskAssistant:
     def __init__(self, llm, tasks, *, max_output_tokens: int, today=today_tehran, reminders_on=True,
-                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram", reader=None):
+                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram", reader=None, youtube=None):
         self.llm, self.tasks, self.max_output_tokens, self.today = llm, tasks, max_output_tokens, today
         self.reminders_on, self.now, self.web = reminders_on, now, web
         self.bale_ready, self.door = bale_ready, door
-        self.reader = reader
+        self.reader, self.youtube = reader, youtube
         self._settings = {}
 
     def listing(self, chat_id: int) -> str:
@@ -285,6 +290,11 @@ class TaskAssistant:
     def handle(self, chat_id: int, text: str, history: list):
         """(reply, memory_text). reply is a string or a list of strings and Outgoing messages. Raises when the model
         or the database fails; nothing has been confirmed at that point."""
+        urls = pages.urls_in(text)
+        if len(urls) == 1 and tube.parse_link(urls[0]):  # a YouTube address gets details, not a page or a file
+            if self.youtube is None:
+                return [tube.OFF], tube.OFF
+            return self.youtube.open_link(urls[0]), "مشخصات یوتیوب رو فرستادم."
         asked = pages.wanted(text) if self.reader is not None else None
         if asked:  # the message is a link with "read", "download" or nothing: no model needed to understand it
             kind, url = asked
@@ -355,6 +365,13 @@ class TaskAssistant:
                         searched = True
                         reply, note = self._search(arguments, text)
                         replies.append(reply)
+                        notes.append(note)
+                    continue
+                if name == "youtube":
+                    if not searched:
+                        searched = True
+                        more, note = self._youtube(arguments, text)
+                        replies.extend(more)
                         notes.append(note)
                     continue
                 if name in ("open_link", "download_file"):
@@ -462,6 +479,14 @@ class TaskAssistant:
                         "delplan": (self.tasks.remove_plan, "🗑 برنامه حذف شد")}[action]
         count = change(chat_id, plan)
         return f"{done} ({count} مورد). لیست: /tasks" if count else BUTTON_STALE
+
+    def _youtube(self, arguments: dict, text: str):
+        if self.youtube is None:
+            return [tube.OFF], tube.OFF
+        query = _clean(arguments.get("query") or text)[:MAX_QUESTION_CHARS]
+        if arguments.get("action") == "channel":
+            return self.youtube.channel(name=query), f"کانال «{query}» رو توی یوتیوب نشون دادم."
+        return self.youtube.search(query), f"توی یوتیوب «{query}» رو گشتم."
 
     # ----- links -----
     def _link(self, chat_id: int, name: str, arguments: dict, text: str):
@@ -773,6 +798,10 @@ class TaskAssistant:
         if timed:
             row = self.tasks.set_topic_schedule(chat_id, timed[0], timed[1])
             return f"✅ عوض شد\n{row['title']} — {schedule.describe(row)}" if row else BUTTON_STALE
+        if self.youtube is not None:
+            shown = self.youtube.press(data)
+            if shown is not None:
+                return Send(shown)
         if self.reader is not None:
             opened = self.reader.press(chat_id, data)
             if opened is not None:

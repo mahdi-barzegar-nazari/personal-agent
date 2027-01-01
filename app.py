@@ -27,6 +27,7 @@ from core.scheduler import Scheduler  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from core.voice import make_listener  # noqa: E402
 from core.web import WebSearch  # noqa: E402
+from core.youtube import YouTube  # noqa: E402
 from services import bale, fetch, telegram_api, telegram_format  # noqa: E402
 from services.github import GitHubReader  # noqa: E402
 from services.llm import GEMINI_BASE_URL, FirstOf, GroqClient  # noqa: E402
@@ -36,6 +37,7 @@ from services.store import SupabaseStore  # noqa: E402
 from services.supabase_rest import RestClient  # noqa: E402
 from services.tasks import TaskStore  # noqa: E402
 from services.tavily import TavilyClient  # noqa: E402
+from services.youtube import YouTubeClient  # noqa: E402
 from utils.log import setup_logging  # noqa: E402
 
 setup_logging()
@@ -144,6 +146,16 @@ def _build_deps():
     reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
                     extractor=TavilyClient(settings.tavily_keys) if settings.tavily_keys else None)
 
+    youtube = youtube_check = None
+    if settings.youtube_keys:
+        youtube_client = YouTubeClient(settings.youtube_keys)
+        youtube = YouTube(youtube_client, fetch.get, send_file)
+
+        def youtube_check():
+            if not youtube_client.channel(handle="@YouTube"):
+                raise RuntimeError("جواب خالی بود")
+            return "کلید OK"
+
     def decorate(reply):
         return reader.with_open_buttons(settings.owner_id, reply)
     transcriber = Transcriber(settings.groq_keys)
@@ -163,7 +175,7 @@ def _build_deps():
             return "توکن OK" if settings.bale_owner else "توکن OK، ولی OWNER_BALE_ID تنظیم نشده"
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
                               reminders_on=settings.reminders_enabled, web=web,
-                              bale_ready=bool(settings.bale_token and settings.bale_owner), reader=reader,
+                              bale_ready=bool(settings.bale_token and settings.bale_owner), reader=reader, youtube=youtube,
                               door=lambda: "bale" if bale_door.from_bale.get() else "telegram")
 
     two_doors = bool(settings.bale_token and settings.bale_owner)
@@ -188,7 +200,7 @@ def _build_deps():
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,
                         webhook_info=lambda: telegram_api.get_webhook_info(settings.telegram_token),
-                        tasks=tasks, gemini=gemini, speech=speech_check,
+                        tasks=tasks, gemini=gemini, speech=speech_check, youtube=youtube_check,
                         timer_owner=settings.owner_id, timer_on=settings.reminders_enabled, bale_check=bale_check)
     responder = Responder(
         llm, memory, usage, agent=agent, selftest=selftest, duo=duo, web=web, assistant=assistant, bale_setup=bale_setup,

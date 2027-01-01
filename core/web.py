@@ -124,6 +124,16 @@ _YEAR = re.compile(r"(?<!\d)20\d\d(?!\d)")
 WIDENED = "⚠️ توی بازه‌ی اخیر چیزی نبود؛ بدون فیلتر تاریخ دوباره گشتم."
 
 
+_ABOUT_VIDEO_SITES = re.compile(r"یوتیوب|یوتوب|youtube", re.I)
+
+
+def usable(results: list, question: str) -> list:
+    """without_weak, except when the owner is asking about YouTube itself."""
+    if _ABOUT_VIDEO_SITES.search(question):
+        return results
+    return without_weak(results)
+
+
 def search_options(question: str) -> dict:
     """Tavily filters for a question about something current; empty for everything else."""
     if _HISTORY.search(question) or MATH.search(question) or not _RECENT.search(question):
@@ -206,11 +216,11 @@ class WebSearch:
             results, key_failures = self.search.search(query, **options,
                                                        **({"max_results": NEWS_CANDIDATES} if news else {}))
             if options:
-                results = without_weak(results)
+                results = usable(results, question)
                 if not results:
                     searches, widened = 2, True
                     results, key_failures = self.search.search(query)
-                    results = without_weak(results)
+                    results = usable(results, question)
         except Exception as exc:
             log.error("Web search failed (%s: %s)", type(exc).__name__, exc)
             return AgentResult(SEARCH_FAILED.format(reason=str(exc)[:200]), "", False)
