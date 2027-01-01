@@ -120,7 +120,7 @@ def test_buttons_are_added_under_answers_with_sources_only():
     made, _ = make(links=links)
     answer = "خبر\n🔗 " + LINK.format(label="a", url="https://a.test/1") + " | " + LINK.format(label="b", url="https://b.test/2")
     reply = made.with_open_buttons(OWNER, answer)
-    assert reply[0] == answer and [b[0] for b in reply[1].rows[0]] == ["📖 1 · a.test", "📖 2 · b.test"]
+    assert reply[0] == answer and [row[0][0] for row in reply[1].rows] == ["📖 1 · a.test", "📖 2 · b.test"]
     assert links.news_links == ["https://a.test/1", "https://b.test/2"]
     for plain in ("بدون لینک", "📄 صفحه " + LINK.format(label="a", url="https://a.test/1")):
         assert made.with_open_buttons(OWNER, plain) == plain
@@ -182,3 +182,33 @@ def test_extract_and_document_upload_hide_the_keys(monkeypatch):
         assert path == "/bottok/sendDocument" and b'filename="a.txt"' in body and b"DATA" in body
     finally:
         server.close()
+
+
+def test_pictures_and_videos_show_in_the_chat_and_a_refusal_falls_back(monkeypatch):
+    used = []
+
+    def fake(token, method, field, chat_id, data, name, caption, api):
+        used.append(method)
+        if method == "sendVideo":
+            raise telegram_api.TelegramError("sendVideo failed: HTTP 400")
+
+    monkeypatch.setattr(telegram_api, "_upload", fake)
+    for name in ("a.JPG", "b.mp4", "c.apk"):
+        telegram_api.send_file("t", 1, b"x", name)
+    telegram_api.send_file("t", 1, b"x" * (telegram_api.MAX_PHOTO_BYTES + 1), "big.png")
+    assert used == ["sendPhoto", "sendVideo", "sendDocument", "sendDocument", "sendDocument"]
+
+
+def test_programs_carry_a_warning_and_video_sites_are_explained():
+    made, sent = make(data=b"PK", kind="application/octet-stream")
+    made.fetch = lambda url, limit: (b"PK", "application/octet-stream", url, "app.apk")
+    assert reader.PROGRAM_WARNING in made.download(OWNER, "https://x.test/app.apk")[0]
+    assert reader.PROGRAM_WARNING in sent[0][2]
+    made, _ = make()
+    assert made.download(OWNER, "https://www.youtube.com/watch?v=1") == [reader.NO_STREAMING]
+    assert reader.wanted("این عکس رو بفرست https://x.test/a.jpg")[0] == "download"
+
+
+def test_a_translation_names_its_model():
+    made, _ = make([{"content": "ترجمه", "tool_calls": [], "model": "google/gemini-x", "tokens": 1}])
+    assert made.open(OWNER, "https://x.test/a")[0].endswith("— نوشته‌ی gemini-x")

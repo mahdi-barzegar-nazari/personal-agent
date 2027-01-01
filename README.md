@@ -9,7 +9,8 @@ standard library only, running as a webhook on Vercel with Supabase for storage 
 - **Tasks and reminders in plain language** (Persian): "remind me at 9 tomorrow", "every 2 hours", "the quiz moved to
   Monday". Gregorian and Jalali dates are computed and shown by code.
 - **Nothing is saved, changed or deleted without a button press.** The model only proposes.
-- **Links open inside the bot**: pages translated to Persian part by part, files sent as documents. Only public
+- **Links open inside the bot**: pages translated to Persian part by part; files, pictures and videos from
+  direct links (up to 50 MB). Only public
   addresses are fetched.
 - **Voice messages**: transcribed with Whisper on Groq, and what was heard is shown before you confirm.
 - **Morning brief** at a time you choose, with today's and overdue tasks.

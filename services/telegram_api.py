@@ -1,5 +1,6 @@
 """Minimal Telegram Bot API client (stdlib only). Errors never contain the request URL (it holds the token)."""
 import json
+import logging
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -8,6 +9,8 @@ import uuid
 from utils.log import redact
 
 API = "https://api.telegram.org"
+
+log = logging.getLogger("agent.telegram_api")
 
 
 class TelegramError(Exception):
@@ -100,20 +103,45 @@ def download(token: str, file_path: str, limit: int, api: str = None) -> bytes:
     return data
 
 
-def send_document(token: str, chat_id: int, data: bytes, name: str, caption: str = "", api: str = None) -> None:
+MAX_PHOTO_BYTES = 10 * 1024 * 1024  # larger pictures are only accepted as documents
+_PHOTO = (".jpg", ".jpeg", ".png", ".webp")
+_VIDEO = (".mp4", ".mov", ".m4v")
+
+
+def _upload(token: str, method: str, field: str, chat_id: int, data: bytes, name: str, caption: str, api) -> None:
     boundary = uuid.uuid4().hex
     fields = {"chat_id": str(chat_id), "caption": caption[:1000]}
     body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
                     for key, value in fields.items())
-    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
              "Content-Type: application/octet-stream\r\n\r\n").encode() + data
     body += f"\r\n--{boundary}--\r\n".encode()
-    request = urllib.request.Request(f"{api or API}/bot{token}/sendDocument", data=body, method="POST",
+    request = urllib.request.Request(f"{api or API}/bot{token}/{method}", data=body, method="POST",
                                      headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     try:
         with urllib.request.urlopen(request, timeout=90) as response:
             response.read(100_000)
     except urllib.error.HTTPError as exc:
-        raise TelegramError(f"sendDocument failed: HTTP {exc.code}") from None
+        raise TelegramError(f"{method} failed: HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        raise TelegramError(f"sendDocument failed: {type(exc).__name__}") from None
+        raise TelegramError(f"{method} failed: {type(exc).__name__}") from None
+
+
+def send_document(token: str, chat_id: int, data: bytes, name: str, caption: str = "", api: str = None) -> None:
+    _upload(token, "sendDocument", "document", chat_id, data, name, caption, api)
+
+
+def send_file(token: str, chat_id: int, data: bytes, name: str, caption: str = "", api: str = None) -> None:
+    """A picture or video is sent so it shows in the chat; if that is refused, as a plain document."""
+    lower = name.lower()
+    kind = None
+    if lower.endswith(_PHOTO) and len(data) <= MAX_PHOTO_BYTES:
+        kind = ("sendPhoto", "photo")
+    elif lower.endswith(_VIDEO):
+        kind = ("sendVideo", "video")
+    if kind:
+        try:
+            return _upload(token, *kind, chat_id, data, name, caption, api)
+        except TelegramError as exc:
+            log.warning("%s; sending as a document instead", exc)
+    send_document(token, chat_id, data, name, caption, api)

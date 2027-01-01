@@ -137,9 +137,9 @@ def _build_deps():
 
     def send_file(data, name, caption):
         if settings.bale_owner and settings.bale_token and bale_door.from_bale.get():
-            telegram_api.send_document(settings.bale_token, settings.bale_owner, data, name, caption, api=bale.API)
+            telegram_api.send_file(settings.bale_token, settings.bale_owner, data, name, caption, api=bale.API)
         else:
-            telegram_api.send_document(settings.telegram_token, settings.owner_id, data, name, caption)
+            telegram_api.send_file(settings.telegram_token, settings.owner_id, data, name, caption)
 
     reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
                     extractor=TavilyClient(settings.tavily_keys) if settings.tavily_keys else None)

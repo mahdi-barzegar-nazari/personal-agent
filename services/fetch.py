@@ -73,5 +73,5 @@ def file_name(url: str, kind: str, disposition=None) -> str:
     name = disposition or urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]) or "file"
     name = re.sub(r"[^\w.\-]+", "_", name).strip("._")[-100:] or "file"
     if "." not in name:
-        name += mimetypes.guess_extension(kind) or ""
+        name += ".apk" if kind == "application/vnd.android.package-archive" else mimetypes.guess_extension(kind) or ""
     return name
