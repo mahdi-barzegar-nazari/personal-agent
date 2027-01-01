@@ -9,7 +9,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from core import delivery, reader as pages, repeat, study, topics as schedule, youtube as tube
+from core import delivery, reader as pages, repeat, study, topics as schedule, vision, youtube as tube
 from core.web import MATH, is_refusal
 from core.outgoing import Outgoing, Send
 from core.repeat import TEHRAN
@@ -44,6 +44,7 @@ SYSTEM_PROMPT = (
     "کامل و مستقل. از حافظه جواب نده.\n"
     "- گپ، توضیح و سؤال‌های همیشگی: بدون ابزار جواب بده.\n"
     "- هر چیزی درباره‌ی یوتیوب (ویدیو، آهنگ، کانال، آخرین ویدیو، لینک): ابزار youtube، نه web_search.\n"
+    "- عکس رو هم می‌خونی (برنامه‌ی امتحان، اسکرین‌شات)؛ متنش توی گفتگو هست.\n"
     "- می‌تونی صفحه‌ی وب رو بخونی و هر فایلی (عکس، ویدیو، apk و...) رو از لینک مستقیم تا 50 مگابایت بفرستی. «متن کامل دومی رو بیار» یا «خبر دوم رو بخونم»: open_link با "
     "number=2. «فایل سومی رو دانلود کن»: download_file. «دومی رو بیشتر توضیح بده» همون web_search است.\n"
     "- خبرهای توی گفتگوی قبلی کهنه‌ان؛ برای هر سؤال تازه‌ی خبری دوباره web_search بزن.\n"
@@ -266,11 +267,12 @@ def _known_line(task: dict) -> str:
 
 class TaskAssistant:
     def __init__(self, llm, tasks, *, max_output_tokens: int, today=today_tehran, reminders_on=True,
-                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram", reader=None, youtube=None):
+                 now=lambda: datetime.now(TEHRAN), web=None, bale_ready=False, door=lambda: "telegram", reader=None, youtube=None,
+                 eyes=None):
         self.llm, self.tasks, self.max_output_tokens, self.today = llm, tasks, max_output_tokens, today
         self.reminders_on, self.now, self.web = reminders_on, now, web
         self.bale_ready, self.door = bale_ready, door
-        self.reader, self.youtube = reader, youtube
+        self.reader, self.youtube, self.eyes = reader, youtube, eyes
         self._settings = {}
 
     def listing(self, chat_id: int) -> str:
@@ -474,8 +476,8 @@ class TaskAssistant:
                 "برای حذف برنامه دکمه‌ی تأیید فرستادم.")
 
     def _plan_button(self, chat_id: int, action: str, plan: int) -> str:
-        change, done = {"plan": (self.tasks.confirm_plan, "✅ برنامه ثبت شد"),
-                        "noplan": (self.tasks.discard_plan, "❌ برنامه ثبت نشد"),
+        change, done = {"plan": (self.tasks.confirm_plan, "✅ ثبت شد"),
+                        "noplan": (self.tasks.discard_plan, "❌ ثبت نشد"),
                         "delplan": (self.tasks.remove_plan, "🗑 برنامه حذف شد")}[action]
         count = change(chat_id, plan)
         return f"{done} ({count} مورد). لیست: /tasks" if count else BUTTON_STALE
@@ -487,6 +489,56 @@ class TaskAssistant:
         if arguments.get("action") == "channel":
             return self.youtube.channel(name=query), f"کانال «{query}» رو توی یوتیوب نشون دادم."
         return self.youtube.search(query), f"توی یوتیوب «{query}» رو گشتم."
+
+    # ----- pictures -----
+    def look(self, chat_id: int, data: bytes, mime: str, caption: str):
+        """(replies, memory_text) for a picture. Found dates become one proposal; nothing is saved by this."""
+        if self.eyes is None:
+            return [vision.OFF], vision.OFF
+        today = self.today()
+        reply, items, cut = self.eyes.read(data, mime, caption, date_table(today))
+        replies = [reply] if reply else []
+        if cut:
+            replies.append(CUT_NOTE)
+
+        found, past, unread = [], [], 0
+        for item in items[:vision.MAX_ITEMS]:
+            try:
+                title = _title(item.get("title"))
+                due = _due({"due": item.get("date"), "due_jalali": item.get("date_jalali")})
+                if due is None:
+                    raise ValueError("no date")
+                clock = str(item.get("time") or "").strip()
+                if clock:
+                    hour, minute = parse_time(clock)
+                    title = f"{title} (ساعت {hour:02d}:{minute:02d})"[:MAX_TITLE_CHARS]
+            except (ValueError, TypeError, AttributeError):
+                unread += 1
+                continue
+            (past if due < today else found).append((due, title))
+
+        notes = []
+        if past:
+            notes.append(f"{len(past)} مورد تاریخش گذشته و پیشنهاد نشد.")
+        if unread:
+            notes.append(f"{unread} مورد تاریخ خوانا نداشت.")
+        if len(items) > vision.MAX_ITEMS:
+            notes.append(f"فقط {vision.MAX_ITEMS} مورد اول بررسی شد.")
+        if found:
+            plan = int(self.now().timestamp() * 1000)
+            self.tasks.discard_plan(chat_id)
+            lines = ["ثبت کنم؟", ""]
+            for due, title in sorted(found):
+                self.tasks.add_pending(chat_id, title, due, None, {"plan": plan})
+                lines.append(f"- {jalali.describe(due)}: {title}")
+            lines += notes + ["", "اگه تاریخی اشتباهه، بعد از ثبت بگو کدوم رو عوض کنم."]
+            replies.append(Outgoing("\n".join(lines), [("✅ همه رو ثبت کن", f"t:plan:{plan}"), ("❌ نه", f"t:noplan:{plan}")]))
+        elif notes:
+            replies.append("\n".join(notes))
+        memory = f"متن عکس (فقط داده): {reply}"
+        if found:
+            memory += " | موارد پیشنهادشده (تا دکمه زده نشه ثبت نیست): " + "، ".join(f"{t} {d}" for d, t in found)
+        return replies or [vision.FAILED.format(reason="جواب خالی بود")], memory
 
     # ----- links -----
     def _link(self, chat_id: int, name: str, arguments: dict, text: str):

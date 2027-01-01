@@ -10,6 +10,7 @@ import logging
 from core import commands
 from core import reader as pages
 from core import youtube as tube
+from core import vision
 from core.outgoing import Outgoing
 from services.supabase_rest import StoreError
 
@@ -192,6 +193,24 @@ class Responder:
             return early
         urls = pages.urls_in(parts[1])
         return (urls and youtube.open_link(urls[0])) or youtube.search(parts[1])
+
+    def see(self, chat_id: int, data: bytes, mime: str, caption: str):
+        """A picture counts like a message, and what was read stays in the conversation."""
+        if self.assistant is None:
+            return vision.OFF
+        count, early = self._gate(chat_id, caption[:MAX_WEB_QUERY_CHARS] or "عکس")
+        if early:
+            return early
+        try:
+            replies, remembered = self.assistant.look(chat_id, data, mime, caption)
+        except Exception as exc:
+            log.error("Could not read a picture (%s: %s)", type(exc).__name__, exc)
+            return vision.FAILED.format(reason=str(exc)[:MAX_REASON_CHARS])
+        try:
+            self.memory.append_pair(chat_id, f"[عکس فرستادم] {caption}".strip(), remembered[:MEMORY_ANSWER_CHARS])
+        except Exception as exc:
+            log.error("Could not save the exchange (%s: %s)", type(exc).__name__, exc)
+        return replies
 
     def _tasks(self, chat_id: int) -> str:
         if self.assistant is None:

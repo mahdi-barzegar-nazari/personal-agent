@@ -25,6 +25,7 @@ from core.evidence import EvidenceBuilder  # noqa: E402
 from core.reader import Reader  # noqa: E402
 from core.scheduler import Scheduler  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
+from core.vision import Vision, VisionError, fetch_image  # noqa: E402
 from core.voice import make_listener  # noqa: E402
 from core.web import WebSearch  # noqa: E402
 from core.youtube import YouTube  # noqa: E402
@@ -66,6 +67,17 @@ def _delivery(settings):
     return progress, broadcast
 
 
+def _viewer(token, responder, owner_id, api=None):
+    def see(_, picture, caption):
+        try:
+            data, mime = fetch_image(token, picture, api=api)
+        except VisionError as exc:
+            return str(exc)
+        return responder.see(owner_id, data, mime, caption)
+
+    return see
+
+
 def _bale_deps(settings, store, responder, assistant, came_from, transcriber, decorate):
     """The same assistant behind Bale: replies go to the Bale chat, everything is stored under the Telegram owner."""
     def answer_message(_, text):
@@ -82,6 +94,7 @@ def _bale_deps(settings, store, responder, assistant, came_from, transcriber, de
         store=bale_door.BaleStore(store),
         send=lambda chat_id, reply: bale.send_reply(settings.bale_token, chat_id, decorate(reply)),
         listen=make_listener(settings.bale_token, transcriber, api=bale.API),
+        see=_viewer(settings.bale_token, responder, settings.owner_id, api=bale.API),
         respond=answer_message,
         press=press,
         edit=lambda chat_id, message_id, text: bale.edit_message(settings.bale_token, chat_id, message_id, text),
@@ -146,6 +159,10 @@ def _build_deps():
     reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
                     extractor=TavilyClient(settings.tavily_keys) if settings.tavily_keys else None)
 
+    eyes = None
+    if settings.gemini_keys:  # pictures need a model that sees; only the picture and its caption go there
+        eyes = Vision(GroqClient(settings.gemini_keys, settings.gemini_models, base_url=GEMINI_BASE_URL,
+                                 timeout=45, deadline=70))
     youtube = youtube_check = None
     if settings.youtube_keys:
         youtube_client = YouTubeClient(settings.youtube_keys)
@@ -176,6 +193,7 @@ def _build_deps():
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
                               reminders_on=settings.reminders_enabled, web=web,
                               bale_ready=bool(settings.bale_token and settings.bale_owner), reader=reader, youtube=youtube,
+                              eyes=eyes,
                               door=lambda: "bale" if bale_door.from_bale.get() else "telegram")
 
     two_doors = bool(settings.bale_token and settings.bale_owner)
@@ -217,6 +235,7 @@ def _build_deps():
         respond=telegram_message if two_doors else responder.respond,
         press=telegram_press if two_doors else assistant.press,
         listen=make_listener(settings.telegram_token, transcriber),
+        see=_viewer(settings.telegram_token, responder, settings.owner_id),
         tick=scheduler.run if settings.reminders_enabled else None,
         tick_secret=settings.tick_secret,
         edit=lambda chat_id, message_id, text: telegram_format.edit_formatted(

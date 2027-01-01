@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 from core import auth
 from core.outgoing import Send
+from core.vision import image_of
 from core.voice import HEARD, VoiceError
 
 log = logging.getLogger("agent.webhook")
@@ -36,6 +37,7 @@ class Deps:
     bale_hello: Callable = None        # bale_hello(body): only answers with the sender's id until the owner is set
     webhook_secret_bale: str = ""
     listen: Callable = None            # listen(voice) -> text; raises core.voice.VoiceError with a message
+    see: Callable = None               # see(chat_id, picture, caption) -> reply
 
 
 def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
@@ -62,7 +64,8 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
     sender = message.get("from") if isinstance(message.get("from"), dict) else {}
     chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
     voice = message.get("voice") or message.get("audio")
-    if not isinstance(text, str) and not (isinstance(voice, dict) and deps.listen):
+    picture = image_of(message) if deps.see else None
+    if not isinstance(text, str) and not (isinstance(voice, dict) and deps.listen) and not picture:
         return 200
 
     if not auth.should_handle(sender.get("id"), chat.get("type", ""), deps.owner_id):
@@ -81,6 +84,8 @@ def handle(deps: Deps, body: bytes, secret_header: Optional[str]) -> int:
     try:
         if isinstance(text, str):
             reply = deps.respond(chat["id"], text)
+        elif picture:
+            reply = deps.see(chat["id"], picture, str(message.get("caption") or ""))
         else:
             reply = _answer_voice(deps, chat["id"], voice)
     except Exception as exc:  # the update is already claimed: answer with an error instead of retrying
