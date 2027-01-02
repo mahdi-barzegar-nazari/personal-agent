@@ -36,7 +36,10 @@ def call(token: str, method: str, payload: dict, timeout: float = 10, api: str =
         suffix = f" ({redact(detail)})" if detail else ""
         raise TelegramError(f"{method} failed: HTTP {exc.code}{suffix}") from None
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        raise TelegramError(f"{method} failed: {type(exc).__name__}") from None
+        # the reason says why the host was unreachable (DNS, TLS, refused, timeout); ValueError may quote the url
+        reason = getattr(exc, "reason", None) if isinstance(exc, urllib.error.URLError) else None
+        suffix = f" ({redact(str(reason))[:150]})" if reason else ""
+        raise TelegramError(f"{method} failed: {type(exc).__name__}{suffix}") from None
     if not body.get("ok"):
         raise TelegramError(f"{method} rejected: {body.get('description', 'unknown error')}")
     return body.get("result")
