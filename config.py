@@ -43,11 +43,18 @@ def parse_keys(*values) -> tuple:
     return tuple(keys)
 
 
+def parse_ids(text: str) -> tuple:
+    """'1,2' -> (1, 2). One bad entry gives () so a typo never opens or half-opens the bot."""
+    parts = [p for p in re.split(r"[,،\s]+", (text or "").strip()) if p]
+    return tuple(dict.fromkeys(int(p) for p in parts)) if parts and all(p.isdigit() for p in parts) else ()
+
+
 @dataclass(frozen=True)
 class Settings:
     # repr=False: secrets must never show up if someone prints or logs this object.
     telegram_token: str = field(default="", repr=False)
-    owner_id: Optional[int] = None
+    owner_id: Optional[int] = None  # the first id: data is stored under it and automatic messages go to it
+    owner_ids: tuple = ()  # all of the owner's Telegram accounts
     webhook_secret: str = field(default="", repr=False)
     supabase_url: str = ""
     supabase_key: str = field(default="", repr=False)
@@ -76,7 +83,8 @@ class Settings:
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
         return cls(
             telegram_token=env.get("TELEGRAM_BOT_TOKEN", "").strip(),
-            owner_id=_parse_int(env.get("OWNER_TELEGRAM_ID", "")),
+            owner_id=next(iter(parse_ids(env.get("OWNER_TELEGRAM_ID", ""))), None),
+            owner_ids=parse_ids(env.get("OWNER_TELEGRAM_ID", "")),
             webhook_secret=env.get("WEBHOOK_SECRET", "").strip(),
             supabase_url=env.get("SUPABASE_URL", "").strip().rstrip("/"),
             supabase_key=env.get("SUPABASE_SECRET_KEY", "").strip(),
@@ -124,9 +132,13 @@ class Settings:
         return found
 
     @property
+    def bale_owners(self) -> tuple:
+        """The owner's Bale accounts. A wrong value only closes Bale; it must not stop the whole bot."""
+        return parse_ids(self.bale_owner_id)
+
+    @property
     def bale_owner(self):
-        """The owner's Bale id, or None. A wrong value only closes Bale; it must not stop the whole bot."""
-        return int(self.bale_owner_id) if self.bale_owner_id.isdigit() else None
+        return next(iter(self.bale_owners), None)
 
     @property
     def reminders_enabled(self) -> bool:

@@ -101,7 +101,7 @@ def test_real_env_wiring_builds_deps(monkeypatch):
                  "SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SECRET_KEY": "k", "GROQ_API_KEYS": "gsk_x"}.items():
         monkeypatch.setenv(k, v)
     deps, problems = vercel_app._build_deps()
-    assert problems == [] and deps.owner_id == 5
+    assert problems == [] and deps.owner_id == (5,)
     assert callable(deps.respond) and deps.respond.__self__.selftest is not None and deps.respond.__self__.duo is not None
     for k in ("TELEGRAM_BOT_TOKEN", "WEBHOOK_SECRET"):
         monkeypatch.delenv(k)

@@ -8,4 +8,4 @@ def should_handle(user_id: Optional[int], chat_type: str, owner_id: Optional[int
         return False
     if chat_type != "private":
         return False
-    return user_id == owner_id
+    return user_id in owner_id if isinstance(owner_id, tuple) else user_id == owner_id

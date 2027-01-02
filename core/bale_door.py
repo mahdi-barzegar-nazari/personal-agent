@@ -7,6 +7,8 @@ from services import bale
 
 # True while a request that came from Bale is being handled, so progress messages go back the same way.
 from_bale = contextvars.ContextVar("from_bale", default=False)
+# The chat that is asking right now (the owner may have several accounts): files go back to it.
+asking = contextvars.ContextVar("asking", default=None)
 
 UPDATE_OFFSET = 1000  # Bale's update ids are stored negative, so they can never collide with Telegram's
 ID_REPLY = "شناسه‌ی عددی بله‌ی تو:\n{id}\nاینو توی ورسل با اسم OWNER_BALE_ID بذار و دوباره دیپلوی کن."

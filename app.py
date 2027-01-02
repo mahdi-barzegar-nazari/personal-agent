@@ -80,16 +80,18 @@ def _viewer(token, responder, owner_id, api=None):
 
 def _bale_deps(settings, store, responder, assistant, came_from, transcriber, decorate):
     """The same assistant behind Bale: replies go to the Bale chat, everything is stored under the Telegram owner."""
-    def answer_message(_, text):
+    def answer_message(chat_id, text):
         came_from("bale")
+        bale_door.asking.set(chat_id)
         return responder.respond(settings.owner_id, text)
 
-    def press(_, data):
+    def press(chat_id, data):
         came_from("bale")
+        bale_door.asking.set(chat_id)
         return assistant.press(settings.owner_id, data)
 
     return webhook.Deps(
-        owner_id=settings.bale_owner,
+        owner_id=settings.bale_owners,
         webhook_secret=bale.webhook_token(settings.webhook_secret),
         store=bale_door.BaleStore(store),
         send=lambda chat_id, reply: bale.send_reply(settings.bale_token, chat_id, decorate(reply)),
@@ -152,9 +154,10 @@ def _build_deps():
 
     def send_file(data, name, caption):
         if settings.bale_owner and settings.bale_token and bale_door.from_bale.get():
-            telegram_api.send_file(settings.bale_token, settings.bale_owner, data, name, caption, api=bale.API)
+            telegram_api.send_file(settings.bale_token, bale_door.asking.get() or settings.bale_owner, data, name, caption,
+                                   api=bale.API)
         else:
-            telegram_api.send_file(settings.telegram_token, settings.owner_id, data, name, caption)
+            telegram_api.send_file(settings.telegram_token, bale_door.asking.get() or settings.owner_id, data, name, caption)
 
     link_reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
                     extractor=TavilyClient(settings.tavily_keys) if settings.tavily_keys else None)
@@ -198,6 +201,8 @@ def _build_deps():
 
     two_doors = bool(settings.bale_token and settings.bale_owner)
 
+    wrapped = two_doors or len(settings.owner_ids) > 1  # another chat than the stored one may be asking
+
     def came_from(door):
         """Remembered for "send it where I was last"; only matters once there are two doors."""
         if two_doors:
@@ -208,11 +213,13 @@ def _build_deps():
 
     def telegram_message(chat_id, text):
         came_from("telegram")
-        return responder.respond(chat_id, text)
+        bale_door.asking.set(chat_id)
+        return responder.respond(settings.owner_id, text)
 
     def telegram_press(chat_id, data):
         came_from("telegram")
-        return assistant.press(chat_id, data)
+        bale_door.asking.set(chat_id)
+        return assistant.press(settings.owner_id, data)
     def send_on_own(chat_id, reply, target="both"):
         """Reminders, the brief and topic news; remembered, so "the third one" can be asked about afterwards."""
         broadcast(chat_id, decorate(reply), target)
@@ -235,13 +242,13 @@ def _build_deps():
         history_messages=settings.history_messages, max_output_tokens=settings.max_output_tokens,
     )
     deps = webhook.Deps(
-        owner_id=settings.owner_id,
+        owner_id=settings.owner_ids,
         webhook_secret=settings.webhook_secret,
         store=store,
         send=lambda chat_id, reply: telegram_format.send_reply(settings.telegram_token, chat_id, decorate(reply)),
         # with only one messenger there is no "where was I last" to remember
-        respond=telegram_message if two_doors else responder.respond,
-        press=telegram_press if two_doors else assistant.press,
+        respond=telegram_message if wrapped else responder.respond,
+        press=telegram_press if wrapped else assistant.press,
         listen=make_listener(settings.telegram_token, transcriber),
         see=_viewer(settings.telegram_token, responder, settings.owner_id),
         tick=scheduler.run if settings.reminders_enabled else None,

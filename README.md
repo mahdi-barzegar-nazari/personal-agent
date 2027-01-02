@@ -68,6 +68,8 @@ Tuning variables and their defaults are listed in `.env.example`.
 
 ## Security and privacy
 
+- `OWNER_TELEGRAM_ID` and `OWNER_BALE_ID` may list several of **your own** accounts (comma-separated); they
+  share all data, and reminders go to the first.
 - Only the owner's id is answered, in a private chat. Webhooks and the timer each require a secret.
 - Keys live only in environment variables and are redacted from logs. Web pages, files and model output are treated as
   data, never as instructions.
