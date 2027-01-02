@@ -179,7 +179,7 @@ def test_links_sit_under_the_item_that_cites_them_and_uncited_sources_are_hidden
     results = [dict(RESULT, url=f"https://www.site{n}.com/x") for n in (1, 2, 3)]
     out = with_links("خلاصه\n- خبر اول [2]\n- خبر دوم【1†L3】\nمنابع: [1]، [2]", results)
     lines = out.split("\n")
-    assert lines[1] == "- خبر اول" and "site2.com" in lines[2] and "site1.com" in lines[4]
+    assert lines[1] == "1. خبر اول" and "site2.com" in lines[2] and "site1.com" in lines[4]
     assert "site3.com" not in out and "منابع:" not in out
     assert "site3.com" in with_links("بدون شماره", results)
 

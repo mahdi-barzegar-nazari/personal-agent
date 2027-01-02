@@ -22,7 +22,7 @@ from core.tools import NoTools, RepoTools  # noqa: E402
 from core.chat import Responder  # noqa: E402
 from core.duo import CODER_PROMPT, CRITIC_PROMPT, REVISER_PROMPT, Duo  # noqa: E402
 from core.evidence import EvidenceBuilder  # noqa: E402
-from core.reader import Reader  # noqa: E402
+from core.reader import Reader, plain  # noqa: E402
 from core.scheduler import Scheduler  # noqa: E402
 from core.selftest import SelfTest  # noqa: E402
 from core.vision import Vision, VisionError, fetch_image  # noqa: E402
@@ -156,7 +156,7 @@ def _build_deps():
         else:
             telegram_api.send_file(settings.telegram_token, settings.owner_id, data, name, caption)
 
-    reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
+    link_reader = Reader(tasks, FirstOf(gemini, llm) if gemini else llm, send_file, fetch.get,
                     extractor=TavilyClient(settings.tavily_keys) if settings.tavily_keys else None)
 
     eyes = None
@@ -174,7 +174,7 @@ def _build_deps():
             return "کلید OK"
 
     def decorate(reply):
-        return reader.with_open_buttons(settings.owner_id, reply)
+        return link_reader.with_open_buttons(settings.owner_id, reply)
     transcriber = Transcriber(settings.groq_keys)
 
     def speech_check():
@@ -192,7 +192,7 @@ def _build_deps():
             return "توکن OK" if settings.bale_owner else "توکن OK، ولی OWNER_BALE_ID تنظیم نشده"
     assistant = TaskAssistant(llm, tasks, max_output_tokens=settings.max_output_tokens,
                               reminders_on=settings.reminders_enabled, web=web,
-                              bale_ready=bool(settings.bale_token and settings.bale_owner), reader=reader, youtube=youtube,
+                              bale_ready=bool(settings.bale_token and settings.bale_owner), reader=link_reader, youtube=youtube,
                               eyes=eyes,
                               door=lambda: "bale" if bale_door.from_bale.get() else "telegram")
 
@@ -213,7 +213,15 @@ def _build_deps():
     def telegram_press(chat_id, data):
         came_from("telegram")
         return assistant.press(chat_id, data)
-    scheduler = Scheduler(tasks, lambda chat_id, reply, target="both": broadcast(chat_id, decorate(reply), target),
+    def send_on_own(chat_id, reply, target="both"):
+        """Reminders, the brief and topic news; remembered, so "the third one" can be asked about afterwards."""
+        broadcast(chat_id, decorate(reply), target)
+        try:
+            memory.append_pair(settings.owner_id, "[پیام خودکار ربات]", plain(reply)[:3000])
+        except Exception as exc:
+            log.error("Could not remember an automatic message (%s: %s)", type(exc).__name__, exc)
+
+    scheduler = Scheduler(tasks, send_on_own,
                           settings.owner_id, 
                           news=assistant.topic_news if web else None, remember=assistant.remember_links)
     selftest = SelfTest(store, memory, usage, llm, list(dict.fromkeys(settings.groq_models + settings.critic_models)), reader,

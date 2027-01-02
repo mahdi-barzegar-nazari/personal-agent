@@ -93,10 +93,16 @@ def source_link(item: dict) -> str:
     return LINK.format(label=_CONTROL.sub("", label), url=_CONTROL.sub("", item["url"]))
 
 
+_BULLET = re.compile(r"^\s*(?:[-•*]|\d{1,2}[.)])\s+")
+
+
 def with_links(answer: str, results: list) -> str:
-    """Puts each cited source's link right under the line that cites it; uncited sources are not listed."""
-    lines, cited_any = [], False
-    for line in _CONTROL.sub("", answer).split("\n"):
+    """Puts each cited source's link right under the line that cites it; uncited sources are not listed. The news
+    items get numbers, which the "open inside the bot" buttons repeat."""
+    source_lines = _CONTROL.sub("", answer).split("\n")
+    only_bullets = any(_BULLET.match(line) and _CITATION.search(line) for line in source_lines)
+    lines, cited_any, number = [], False, 0
+    for line in source_lines:
         numbers = [int(n) for a, b in _CITATION.findall(line) for n in re.split(r"[,،]", a or b)]
         numbers = [n for n in dict.fromkeys(numbers) if 1 <= n <= len(results)]
         text = _CITATION.sub("", line).rstrip(" ،,*")
@@ -105,10 +111,14 @@ def with_links(answer: str, results: list) -> str:
             continue
         cited_any = True
         if text.strip(" -•*:،.") not in ("", "منبع", "منابع"):
+            if _BULLET.match(text) or not only_bullets:
+                number += 1
+                text = f"{number}. {_BULLET.sub('', text)}"
             lines.append(text)
         lines.append("  🔗 " + " | ".join(source_link(results[n - 1]) for n in numbers))
     if not cited_any:
-        lines += ["", "منابع (جواب شماره نداد):"] + ["🔗 " + source_link(item) for item in results[:3]]
+        lines += ["", "منابع (جواب شماره نداد):"]
+        lines += [f"{n}. 🔗 " + source_link(item) for n, item in enumerate(results[:3], 1)]
     return "\n".join(lines)
 
 

@@ -158,6 +158,25 @@ _NEWS_ASK = re.compile(r"چه خبر\s+از\s+\S|\S\s+چه خبر|اخبار|آ�
                        r"(?:^|\s)(?:قضیه|ماجرای?)\s|(?<!\w)(?:سرقت|هک|لو رفت).{0,15}(?:شده|کردن|کرده|رفته)")
 _NOT_NEWS = re.compile(r"خبرم|خبرش|خبر بده|خودت|سلام|خوبی|دیگه|کار|امتحان|لیست|یادآور|دنبال|اون|همون|همین")
 MAX_NEWS_QUESTION = 200
+_ORDINALS = ("اول", "دوم", "سوم", "چهارم", "پنجم", "ششم", "هفتم", "هشتم")
+_ITEM = re.compile(r"(?:خبر|مورد|لینک|شماره)[\u200c ]*(\d{1,2}|" + "|".join(_ORDINALS) + r")(?!\w)|(?<!\w)("
+                   + "|".join(_ORDINALS) + r")ی(?!\w)")
+_OPEN_VERB = re.compile(r"باز|بخون|بیار|توضیح|راجب|راجع|درباره|خلاصه|بیشتر|دانلود")
+_NOT_OPEN = re.compile(r"حذف|ثبت|انجام|عوض|یادم|دنبال")
+MAX_OPEN_REQUEST = 150
+
+
+def item_asked(text: str):
+    """(number, 'read' | 'summary' | 'download') for "open the third one", else None."""
+    found = _ITEM.search(text)
+    if not found or len(text) > MAX_OPEN_REQUEST or not _OPEN_VERB.search(text) or _NOT_OPEN.search(text):
+        return None
+    word = found[1] or found[2]
+    number = int(word) if word.isdigit() else _ORDINALS.index(word) + 1
+    if "دانلود" in text:
+        return number, "download"
+    full = re.search(r"کامل|متن|بخون|ترجمه", text)
+    return number, "read" if full or not re.search(r"توضیح|راجب|راجع|درباره|خلاصه|بیشتر", text) else "summary"
 
 
 def is_news_question(text: str) -> bool:
@@ -303,6 +322,15 @@ class TaskAssistant:
             replies = (self.reader.download(chat_id, url) if kind == "download"
                        else self.reader.open(chat_id, url, mode=kind))
             return replies, f"لینک {pages.domain(url)} رو باز کردم."
+        item = item_asked(text) if self.reader is not None else None
+        if item:
+            links = self.tasks.latest_links(chat_id)
+            number, how = item
+            if 1 <= number <= len(links):
+                url = links[number - 1]
+                replies = (self.reader.download(chat_id, url) if how == "download"
+                           else self.reader.open(chat_id, url, mode=how))
+                return replies, f"مورد {number} ({url}) رو باز کردم:\n{pages.plain(replies)[:1500]}"
         if self.web is not None and is_news_question(text):
             result = self.web.run(text)
             return [result.text], result.answer or result.text
@@ -627,7 +655,7 @@ class TaskAssistant:
         topic = self._pick_topic(arguments, topics)
         message, links = self.topic_news(topic)
         self.remember_links(chat_id, topic, links)
-        return message, f"خبر تازه‌ی «{topic['title']}» رو فرستادم."
+        return message, pages.plain(message)
 
     # ----- proposals -----
     def _timing(self, arguments: dict, due, every: int, night: bool):

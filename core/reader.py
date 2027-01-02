@@ -67,6 +67,25 @@ def wanted(text: str):
     return None
 
 
+def item_links(text: str) -> list:
+    """One link per numbered item, in order (two items may share a link: the numbers still match). A message with
+    links but no numbered items gives each link once."""
+    numbered, waiting = [], False
+    for line in text.split("\n"):
+        waiting = waiting or bool(re.match(r"\d{1,2}\. ", line))
+        found = LINK_PATTERN.search(line)
+        if waiting and found:
+            numbered.append(found.group(2))
+            waiting = False
+    return numbered or list(dict.fromkeys(m.group(2) for m in LINK_PATTERN.finditer(text)))
+
+
+def plain(reply) -> str:
+    """A message as it should be remembered in the conversation: no link markers, no buttons."""
+    items = reply if isinstance(reply, list) else [reply]
+    return "\n".join(LINK_PATTERN.sub(r"\1", getattr(item, "text", item)) for item in items)
+
+
 class Reader:
     def __init__(self, links, llm, send_file, fetch, extractor=None):
         """fetch(url, limit) as services.fetch.get; extractor.extract(url) -> text for pages that refuse a plain
@@ -210,8 +229,8 @@ class Reader:
         urls = []
         for item in items:
             if isinstance(item, str) and not item.startswith(MARK):
-                urls += [m.group(2) for m in LINK_PATTERN.finditer(item)]
-        urls = list(dict.fromkeys(urls))[:MAX_BUTTON_LINKS]
+                urls += item_links(item)
+        urls = urls[:MAX_BUTTON_LINKS]
         if not urls:
             return reply
         try:
